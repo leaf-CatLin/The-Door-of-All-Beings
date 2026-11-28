@@ -288,12 +288,28 @@ func _on_state_result(res: Dictionary) -> void:
 ## 把服务端权威的生死状态映射到本机玩家：
 ## 濒死 => 冻结原地等治疗；旁观 => 自由飞行（无实体、不受物理影响）；
 ## 旁观结束（30 分钟到）=> 传送到服务端记录的死亡点并解除冻结。
+## 把服务端权威的等级推给角色面板（E 面板的技能页要用）。
+## 面板不一定存在（门外 / 未挂载），所以整段都做空判断。
+func _sync_panel_from_state(st: Dictionary) -> void:
+	var host := get_parent()
+	if host == null or not host.has_method("character_panel"):
+		return
+	var panel: Variant = host.call("character_panel")
+	if panel == null or not panel.has_method("set_spirit_level"):
+		return
+	panel.call("set_spirit_level", int(st.get("level", 0)))
+
+
 func _apply_life_state() -> void:
 	if _player == null or _api == null:
 		return
 	var st: Dictionary = _api.self_state
 	if st.is_empty():
 		return
+
+	# 把服务端权威的等级推给角色面板（技能页的雷达上限由灵力等级决定）。
+	_sync_panel_from_state(st)
+
 	var dying := bool(st.get("dying", false))
 	var spectating := bool(st.get("spectating", false))
 

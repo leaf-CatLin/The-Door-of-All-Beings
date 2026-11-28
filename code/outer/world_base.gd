@@ -19,7 +19,7 @@ const TELEPORT_COOLDOWN := 1.2
 ## 掉到这个高度以下就送回本界落点。
 const FALL_LIMIT := -40.0
 
-const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   E 复活濒死者   ·   走近光柱进入门内世界（单向）   ·   Esc 释放鼠标   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
+const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   Q 复活濒死者   ·   E 角色面板   ·   走近光柱进入门内世界（单向）   ·   Esc 释放鼠标   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
 ## 触屏平台的提示文案（与键鼠不同源，没有 Esc / F3 / H 这些键盘操作）。
 const HINT_TEXT_TOUCH := "左侧拖动移动（推到底疾行）　·　右侧拖动转向　·　右下跳跃　·   轻点屏幕 攻击　·　走近光柱入门（单向）"
 
@@ -49,6 +49,8 @@ var _touch = null
 ## 只有门内世界会调用 _setup_net_sync()，门外保持 null（纯离线等待界面）。
 ## 故意不写类型标注：net_sync.gd 上是自定义脚本，静态类型成 Node 会报找不到成员。
 var _net_sync = null
+## 角色面板（code/outer/character_panel.gd），E 键展开。同样用代码挂。
+var _panel = null
 
 var _cooldown: float = 0.0
 var _speed_accum: float = 0.0
@@ -104,7 +106,11 @@ func _on_combat_message(text: String, good: bool) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel"):
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		# 面板开着时 Esc 只关面板，不释放鼠标（避免「关面板 = 丢视角」）
+		if _panel != null and _panel.has_method("is_open") and bool(_panel.call("is_open")):
+			toggle_panel()
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		get_viewport().set_input_as_handled()
 		return
 
@@ -113,6 +119,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _touch == null:
 			var click := event as InputEventMouseButton
 			if click.pressed:
+				# 面板展开时不接攻击 / 不抢鼠标：鼠标要留给按钮点击
+				if _panel != null and _panel.has_method("is_open") and bool(_panel.call("is_open")):
+					return
 				if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 					if click.button_index == MOUSE_BUTTON_LEFT:
 						_try_attack()
@@ -124,8 +133,14 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventKey:
 		var key := event as InputEventKey
-		if key.pressed and not key.echo and key.physical_keycode == KEY_E:
+		# Q = 复活最近的濒死者（v1.5 从 E 挪过来，E 让给面板）
+		if key.pressed and not key.echo and key.physical_keycode == KEY_Q:
 			_try_revive()
+			get_viewport().set_input_as_handled()
+			return
+		# E = 展开 / 收起角色面板（v1.5）
+		if key.pressed and not key.echo and key.physical_keycode == KEY_E:
+			toggle_panel()
 			get_viewport().set_input_as_handled()
 			return
 
@@ -194,6 +209,45 @@ func net_sync():
 	return _net_sync
 
 
+## 角色面板（可能为 null）。HUD / 联机层要往里喂数据时用。
+func character_panel():
+	return _panel
+
+
+## 角色面板：用代码挂到 HUD 上（不改场景文件，和生命面板同一套做法）。
+## 门内外都要有，所以放在 world_base 而不是 inner_main。
+func _setup_character_panel() -> void:
+	if _panel != null or _hud == null:
+		return
+	var script: Variant = load("res://code/outer/character_panel.gd")
+	if script == null:
+		push_warning("未找到 character_panel.gd，E 面板已关闭")
+		return
+	_panel = script.new()
+	_panel.name = "CharacterPanel"
+	_hud.add_child(_panel)
+	if _panel.has_signal("panel_visibility_changed"):
+		_panel.connect("panel_visibility_changed", _on_panel_visibility_changed)
+
+
+## 面板开合：展开时释放鼠标（要能点按钮），收起时恢复捕获（回到第一人称）。
+func _on_panel_visibility_changed(open_now: bool) -> void:
+	if _touch != null:
+		return
+	Input.mouse_mode = (Input.MOUSE_MODE_VISIBLE if open_now
+		else Input.MOUSE_MODE_CAPTURED)
+
+
+## E 键：展开 / 收起角色面板。
+func toggle_panel() -> void:
+	if _panel == null:
+		_setup_character_panel()
+	if _panel == null:
+		return
+	if _panel.has_method("toggle_open"):
+		_panel.call("toggle_open")
+
+
 ## 触屏 / 移动平台：运行时构建方案B 控制层并交给 player 轮询；键鼠平台直接返回（_touch 保持 null）。
 ## 用 HUD（CanvasLayer）当父节点：控件直接叠在游戏画面之上，且不影响世界坐标。
 func _setup_touch_controls() -> void:
@@ -210,7 +264,9 @@ func _setup_touch_controls() -> void:
 
 
 ## 键鼠平台：捕获鼠标做视角；触屏平台不捕获，视角交给拖拽手势。
+## 顺便把角色面板挂上（两个场景都会走到这里，门内门外都能按 E）。
 func _setup_mouse() -> void:
+	_setup_character_panel()
 	if _touch == null:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
