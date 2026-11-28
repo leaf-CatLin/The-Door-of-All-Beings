@@ -1,18 +1,22 @@
 extends CanvasLayer
-## 角色面板（按 E 展开 / 收起）—— HTML 原型的 Godot 移植。
+## 角色面板（按 E 展开 / 收起）—— HTML 原型的严格 Godot 移植。
 ##
-## 设计来源：reference/ui/hud_demo.html（那版是浏览器里的交互原型）。
-## 这里按同样的视觉语言实现：
-##   * **v1.6 卡片底板**：内容不再直接渲染在 3D 场景上——后面垫一块圆角玻璃卡片
-##     （用户要求「做成卡片样式」，有意偏离原型的无底板设计）；
+## 设计来源：reference/ui/hud_demo.html（浏览器里的交互原型）。
+## **v1.7：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子，
+## 只是按 1280×720 设计稿等比缩放摆进游戏屏：
+##   * **没有卡片底板**：页面内容直接渲染在 3D 场景上（.panel 透明无边框）；
+##   * **槽位按钮 .slot**：68×68、圆角 17、玻璃底 rgba(255,255,255,.10)、
+##     1px 白 28% 描边，图标 64%（≈43px）居中，hover 提亮、on 淡黄高亮；
+##   * **角色信息（头像 + 四条 + LV）常驻左上角**，属于 HUD（hud.gd 的 #status），
+##     不在面板里重绘——E 打开面板时它照常显示；
 ##   * **纯图标 + 几何化**：按钮不写字，位置固定；
-##   * **半透明**：所有控件只占很低的底色，透过卡片仍能看见背后的场景。
+##   * **半透明**：所有控件只占很低的底色，透过它们仍能看见背后的场景。
 ##
 ## 布局（与原型一致）：
 ##   右上竖排  帮助 / 退出 / 道具 / 任务 / 设置 / 聊天
 ##   左下横排  好友 / 地图 / 技能点
-##   底部      消息发送框（常驻）
-##   页面      技能(五角星+雷达) / 地图(八边形) / 列表×4 / 帮助 / 设置
+##   底部      常驻消息发送框 #composer（打开面板时可见）
+##   页面      技能(五角星+雷达) / 地图(八边形) / 列表×4 / 帮助 / 设置（居中、直接铺场景）
 ##
 ## 键盘：
 ##   E 展开 / 收起；Esc 关闭当前页；F3 调试面板（在独立顶层 CanvasLayer，永远盖在面板之上）。
@@ -30,10 +34,10 @@ const COLOR_AMBER := Color(1.0, 0.812, 0.435)    # #ffcf6f 琥珀
 const COLOR_MANA := Color(0.498, 0.690, 0.847)   # #7fb0d8 技能蓝
 const COLOR_HP := Color(0.851, 0.329, 0.235)     # #d9543c 红
 
-## 面板底色（很低的不透明度：要能看见背后的场景）。
+## 玻璃底色（很低的白色不透明度：要能看见背后的场景）。HTML: --glass / --glass-strong。
 const GLASS := Color(1, 1, 1, 0.10)
 const GLASS_STRONG := Color(1, 1, 1, 0.17)
-const GLASS_DARK := Color(0.047, 0.086, 0.063, 0.54)
+const GLASS_DARK := Color(16.0 / 255.0, 26.0 / 255.0, 20.0 / 255.0, 0.34)   # 列表行底
 const LINE_SOFT := Color(1, 1, 1, 0.28)
 const LINE := Color(1, 1, 1, 0.58)
 
@@ -43,9 +47,6 @@ const SKILL_NAMES := ["火", "水", "木", "金", "土"]
 
 ## 图标路径（资源母本在根 assets/，游戏内是 res://assets/...）。
 const ICON_DIR := "res://assets/icons/buttons/hud/"
-## 数字图标（nums/0..9.svg，与 HUD 顶部状态栏同源）。
-const NUM_DIR := "res://assets/icons/nums/"
-static var _num_cache: Dictionary = {}
 
 ## 缩放：原型按 1280×720 设计，这里按当前视口等比缩放整个面板根节点。
 const DESIGN_SIZE := Vector2(1280, 720)
@@ -118,19 +119,14 @@ var _radar_now: Polygon2D
 var _radar_cap: Polygon2D
 var _star_buttons: Array = []
 
-## v1.6 卡片样式：底板 + 卡片内状态区（E 打开时左上角状态栏隐藏，由这里重绘同份数据）。
-var _card_bg: Panel              ## 卡片底板（圆角玻璃，裱住页面区；用户要求「卡片样式」）
-var _status_header: Panel        ## 卡片顶部的状态区（小头像 + 四条迷你条 + 等级数字）
-var _bar_stamina: Dictionary     ## 卡片内的体力条
-var _bar_mana: Dictionary        ## 卡片内的技能蓝
-var _bar_hp: Dictionary          ## 卡片内的血量
-var _bar_spirit: Dictionary      ## 卡片内的灵力（升级进度）
-var _digits_row: HBoxContainer   ## 卡片内的等级数字（nums/*.svg）
-var _red_mark: Label             ## 卡片内的红名小标记（§12）
+## v1.7 常驻底部消息发送框 #composer（HTML 原样：560×46 圆角 23 玻璃条）。
+var _composer: Panel            ## 整个 #composer 玻璃条
+var _composer_input: Label      ## 消息占位/输入（先做视觉，回车发送后续接）
+var _input_text := ""
 
 
 func _ready() -> void:
-	# 与 HUD 同层（1），不要往上叠——否则会盖住左上角的角色状态条。
+	# 与 HUD 同层（1），不要往上叠——左上角角色状态条（HUD #status）依然可见。
 	layer = 1
 	_build_ui()
 	# 建完立刻藏好：不留任何一帧给按钮区 / 页面区露面的机会。
@@ -214,11 +210,11 @@ func _build_ui() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	# v1.6：先垫一张圆角玻璃卡片（用户要求「卡片样式」），页面与按钮都叠在它上面
-	_build_card_shell()
+	# v1.7：**没有卡片底板**（严格按 HTML）。直接铺页面与按钮，
+	# 内容透过半透明控件直接看到背后的 3D 场景。
 	_build_pages()
-	_build_status_strip()     # v1.6 状态区：压在页面之上绘制（左上角 HUD 状态隐藏后由它接管）
 	_build_slot_bar()
+	_build_composer()
 
 	# 视口变化时等比缩放（原型是固定 1280×720 的设计稿）
 	get_viewport().size_changed.connect(_apply_scale)
@@ -237,297 +233,67 @@ func _apply_scale() -> void:
 	_root.position = (vp - DESIGN_SIZE * s) * 0.5
 
 
-## v1.6 卡片外壳：一张圆角玻璃底板，把页面区裱在里面（用户要求「卡片样式」——
-## 页面不再裸奔在 3D 场景上）。卡片覆盖右上按钮列 / 左下按钮行之间的空间，
-## 按钮仍叠在卡片之上。状态区见 _build_status_strip()（压在页面之上）。
-func _build_card_shell() -> void:
-	_card_bg = Panel.new()
-	_card_bg.name = "CardBg"
-	# 大致裱住除四角按钮外的中央页面区：左缘 = 左下按钮列右侧、右缘 = 右上按钮列左侧
-	_card_bg.position = Vector2(110, 40)
-	_card_bg.size = Vector2(1060, 640)
+## v1.7：**常驻底部消息发送框** #composer（HTML 原样）：
+##   560×46、圆角 23、玻璃底 rgba(20,30,24,.30) + 白 .42 描边 + 内高光，
+##   左侧输入区（占位文字），右侧 34×34 圆形发送钮。打开面板时可见。
+func _build_composer() -> void:
+	_composer = Panel.new()
+	_composer.name = "Composer"
+	_composer.position = Vector2(360, 648)   # (1280-560)/2=360, 720-26-46=648
+	_composer.size = Vector2(560, 46)
+	_composer.mouse_filter = Control.MOUSE_FILTER_STOP
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.047, 0.086, 0.063, 0.62)
-	style.border_color = Color(1, 1, 1, 0.58)
+	style.bg_color = Color(20.0 / 255.0, 30.0 / 255.0, 24.0 / 255.0, 0.30)
+	style.border_color = Color(1, 1, 1, 0.42)
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(22)
-	style.shadow_color = Color(0, 0, 0, 0.45)
-	style.shadow_size = 24
-	style.shadow_offset = Vector2(0, 8)
-	style.content_margin_left = 0
-	style.content_margin_right = 0
+	style.set_corner_radius_all(23)
+	style.shadow_color = Color(0, 0, 0, 0.30)
+	style.shadow_size = 8
+	style.shadow_offset = Vector2(0, 4)
+	style.content_margin_left = 20
+	style.content_margin_right = 6
 	style.content_margin_top = 0
 	style.content_margin_bottom = 0
-	_card_bg.add_theme_stylebox_override("panel", style)
-	_card_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(_card_bg)
+	_composer.add_theme_stylebox_override("panel", style)
+	_root.add_child(_composer)
 
+	var box := HBoxContainer.new()
+	box.name = "Row"
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_composer.add_child(box)
 
-## v1.6 卡片内状态区：建筑在页面之上（z 序靠后添加），E 打开时左上角 HUD 状态栏
-## 隐藏，由这里重绘同份数据（小头像 + 四条迷你条 + 等级数字 + 红名标记）。
-func _build_status_strip() -> void:
-	# 状态区：卡片顶部一条，左小头像 + 四条迷你条 + 等级数字（紧凑版，不遮页面内容）
-	_status_header = Panel.new()
-	_status_header.name = "StatusHeader"
-	_status_header.position = Vector2(132, 58)
-	_status_header.size = Vector2(380, 88)
-	var header_style := StyleBoxFlat.new()
-	header_style.bg_color = Color(0.047, 0.086, 0.063, 0.40)
-	header_style.border_color = Color(1, 1, 1, 0.24)
-	header_style.set_border_width_all(1)
-	header_style.set_corner_radius_all(16)
-	header_style.content_margin_left = 10
-	header_style.content_margin_right = 10
-	header_style.content_margin_top = 8
-	header_style.content_margin_bottom = 8
-	_status_header.add_theme_stylebox_override("panel", header_style)
-	_status_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_status_header.visible = false          # 等第一次喂数据再露面
-	_root.add_child(_status_header)
+	_composer_input = Label.new()
+	_composer_input.name = "Input"
+	_composer_input.text = "发送消息…"
+	_composer_input.add_theme_font_size_override("font_size", 14)
+	_composer_input.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.45))
+	_composer_input.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_composer_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_child(_composer_input)
 
-	# 内部：横排 = 小头像 + 右侧（四条迷你条 + 等级行 + 红名标记）
-	var hbox := HBoxContainer.new()
-	hbox.name = "Row"
-	hbox.add_theme_constant_override("separation", 12)
-	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_status_header.add_child(hbox)
-
-	# 小头像（40×40）：
-	var avatar := Panel.new()
-	avatar.name = "Avatar"
-	avatar.custom_minimum_size = Vector2(40, 40)
-	avatar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var av_style := StyleBoxFlat.new()
-	av_style.bg_color = Color(0.984, 0.953, 0.608, 0.95)
-	av_style.border_color = Color(1, 1, 1, 0.72)
-	av_style.set_border_width_all(2)
-	av_style.set_corner_radius_all(9999)
-	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)
-	av_style.shadow_size = 5
-	avatar.add_theme_stylebox_override("panel", av_style)
-	hbox.add_child(avatar)
-
-	var avatar_icon := _load_icon("counter/ren")
-	if avatar_icon != null:
-		var tex := TextureRect.new()
-		tex.texture = avatar_icon
-		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		tex.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		tex.offset_left = 6.0
-		tex.offset_right = -6.0
-		tex.offset_top = 6.0
-		tex.offset_bottom = -6.0
-		tex.modulate = Color(1, 1, 1, 0.82)
-		tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		avatar.add_child(tex)
-
-	# 右侧：四条迷你条 + 等级 + 红名
-	var right := VBoxContainer.new()
-	right.name = "Right"
-	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right.add_theme_constant_override("separation", 3)
-	right.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	_bar_stamina = _make_card_bar("Stamina", 300.0, Color(0.498, 0.682, 0.424),
-		Color(0.784, 0.902, 0.690))
-	right.add_child(_bar_stamina["root"])
-	_bar_mana = _make_card_bar("Mana", 300.0, Color(0.310, 0.573, 0.784),
-		Color(0.624, 0.816, 0.933))
-	right.add_child(_bar_mana["root"])
-	_bar_hp = _make_card_bar("Hp", 300.0, Color(0.851, 0.329, 0.235),
-		Color(1.0, 0.604, 0.478))
-	right.add_child(_bar_hp["root"])
-	_bar_spirit = _make_card_bar("Spirit", 300.0, Color(0.875, 0.663, 0.235),
-		Color(0.984, 0.953, 0.608))
-	right.add_child(_bar_spirit["root"])
-
-	var level_row := HBoxContainer.new()
-	level_row.name = "Level"
-	level_row.add_theme_constant_override("separation", 6)
-	level_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	var lv_tag := Label.new()
-	lv_tag.text = "LV"
-	lv_tag.add_theme_font_size_override("font_size", 13)
-	lv_tag.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.85))
-	lv_tag.add_theme_constant_override("outline_size", 3)
-	lv_tag.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
-	level_row.add_child(lv_tag)
-
-	_digits_row = HBoxContainer.new()
-	_digits_row.name = "Digits"
-	_digits_row.add_theme_constant_override("separation", 1)
-	_digits_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	level_row.add_child(_digits_row)
-
-	# 红名小标记：紧跟等级行（用占位容器保证换行时不挤）
-	_red_mark = Label.new()
-	_red_mark.name = "RedMark"
-	_red_mark.text = "红名 · 可被无限制攻击"
-	_red_mark.add_theme_font_size_override("font_size", 12)
-	_red_mark.add_theme_color_override("font_color", Color(0.949, 0.220, 0.184))
-	_red_mark.add_theme_constant_override("outline_size", 3)
-	_red_mark.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
-	_red_mark.visible = false
-	level_row.add_child(_red_mark)
-
-	right.add_child(level_row)
-	hbox.add_child(right)
-
-
-## v1.6 卡片内的迷你状态条：样式复刻 HUD 顶部条，但更矮更窄、适合卡片顶部。
-func _make_card_bar(bar_name: String, bar_width: float, from_color: Color, to_color: Color) -> Dictionary:
-	var width := bar_width
-	var track := Panel.new()
-	track.name = "Bar_" + bar_name
-	track.custom_minimum_size = Vector2(width, 9)
-	track.size = Vector2(width, 9)
-	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	var track_style := StyleBoxFlat.new()
-	track_style.bg_color = Color(0, 0, 0, 0.30)
-	track_style.border_color = Color(1, 1, 1, 0.32)
-	track_style.set_border_width_all(1)
-	track_style.set_corner_radius_all(5)
-	track_style.shadow_color = Color(0, 0, 0, 0.28)
-	track_style.shadow_size = 2
-	track_style.shadow_offset = Vector2(0, 1)
-	track.add_theme_stylebox_override("panel", track_style)
-
-	var fill := Panel.new()
-	fill.name = "Fill"
-	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fill.position = Vector2(0, 0)
-	fill.size = Vector2(width, 9)
-
-	var fill_style := StyleBoxFlat.new()
-	fill_style.bg_color = from_color.lerp(to_color, 0.5)
-	fill_style.set_corner_radius_all(4)
-	fill_style.shadow_color = Color(from_color.r, from_color.g, from_color.b, 0.45)
-	fill_style.shadow_size = 6
-	fill.add_theme_stylebox_override("panel", fill_style)
-
-	var grad := Gradient.new()
-	grad.colors = PackedColorArray([Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.34)])
-	var grad_tex := GradientTexture2D.new()
-	grad_tex.gradient = grad
-	grad_tex.width = 64
-	grad_tex.height = 8
-	grad_tex.fill_from = Vector2(0, 0)
-	grad_tex.fill_to = Vector2(1, 0)
-
-	var shine := TextureRect.new()
-	shine.name = "Shine"
-	shine.texture = grad_tex
-	shine.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	shine.stretch_mode = TextureRect.STRETCH_SCALE
-	shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	shine.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	shine.offset_left = 2.0
-	shine.offset_right = -2.0
-	shine.offset_top = 1.0
-	shine.offset_bottom = -1.0
-	fill.add_child(shine)
-
-	track.add_child(fill)
-	return {"root": track, "fill": fill, "width": width}
-
-
-func _set_card_bar_ratio(bar: Dictionary, ratio: float) -> void:
-	if bar.is_empty():
-		return
-	var fill: Panel = bar.get("fill", null)
-	if fill == null:
-		return
-	var w: float = float(bar.get("width", 340.0))
-	var target := clampf(ratio, 0.0, 1.0) * w
-	if is_equal_approx(fill.size.x, target):
-		return
-	if fill.has_meta("tween"):
-		var old: Tween = fill.get_meta("tween")
-		if old != null and old.is_valid():
-			old.kill()
-	var tw := create_tween()
-	tw.tween_property(fill, "size", Vector2(target, 9.0), 0.22)
-	fill.set_meta("tween", tw)
-
-
-func _set_card_level_digits(level: int) -> void:
-	if _digits_row == null:
-		return
-	if _digits_row.has_meta("level") and int(_digits_row.get_meta("level")) == level:
-		return
-	_digits_row.set_meta("level", level)
-	for child in _digits_row.get_children():
-		_digits_row.remove_child(child)
-		child.queue_free()
-	for ch in str(level):
-		var tex := _load_num_icon(ch)
-		if tex == null:
-			var lbl := Label.new()
-			lbl.text = ch
-			lbl.add_theme_font_size_override("font_size", 19)
-			lbl.add_theme_color_override("font_color", COLOR_PALE)
-			_digits_row.add_child(lbl)
-			continue
-		var img := TextureRect.new()
-		img.texture = tex
-		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		img.custom_minimum_size = Vector2(16.0, 24.0)
-		img.size = Vector2(16.0, 24.0)
-		img.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_digits_row.add_child(img)
-
-
-## 加载数字图标（nums/0..9.svg），带缓存。
-func _load_num_icon(digit: String) -> Texture2D:
-	if _num_cache.has(digit):
-		return _num_cache[digit]
-	var path := NUM_DIR + digit + ".svg"
-	var tex: Texture2D = null
-	if ResourceLoader.exists(path):
-		tex = load(path) as Texture2D
-	_num_cache[digit] = tex
-	return tex
-
-
-# ================================================================ 对外状态接口（v1.6）
-
-## 刷新卡片内的状态区（E 打开时左上角状态栏隐藏，由这里重绘同份数据）。
-## 签名与 HUD 的 set_life 一致，world_base 每 0.1 秒喂一次；幂等、轻量。
-func set_life(
-	hp: float, hp_max: float, spirit: float, level: int,
-	kills: int, deaths: int, dying_remaining: float, spectator_remaining: float,
-	stamina: float = -1.0, stamina_max: float = -1.0,
-	mana: float = -1.0, mana_max: float = -1.0,
-) -> void:
-	if _status_header == null:
-		return
-	_status_header.visible = true          # 第一次喂数据就露面
-
-	var hp_cap := maxf(hp_max, 1.0)
-	_set_card_bar_ratio(_bar_hp, hp / hp_cap)
-	if stamina_max > 0.0:
-		_set_card_bar_ratio(_bar_stamina, stamina / stamina_max)
-	else:
-		_set_card_bar_ratio(_bar_stamina, 0.64)
-	if mana_max > 0.0:
-		_set_card_bar_ratio(_bar_mana, mana / mana_max)
-	else:
-		_set_card_bar_ratio(_bar_mana, 0.41)
-	var need := float(maxi(level + 1, 1))
-	_set_card_bar_ratio(_bar_spirit, clampf(fmod(maxf(spirit, 0.0), need) / need, 0.0, 1.0))
-
-	_set_card_level_digits(level)
-
-
-func set_red(value: bool) -> void:
-	if _red_mark == null:
-		return
-	_red_mark.visible = value
+	var send := Button.new()
+	send.name = "SendBtn"
+	send.custom_minimum_size = Vector2(34, 34)
+	send.size = Vector2(34, 34)
+	send.text = "➤"
+	send.add_theme_font_size_override("font_size", 16)
+	send.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.9))
+	var send_style := StyleBoxFlat.new()
+	send_style.bg_color = Color(1, 1, 1, 0.12)
+	send_style.border_color = Color(1, 1, 1, 0.42)
+	send_style.set_border_width_all(1)
+	send_style.set_corner_radius_all(9999)
+	send_style.content_margin_left = 0
+	send_style.content_margin_right = 0
+	send_style.content_margin_top = 0
+	send_style.content_margin_bottom = 0
+	send.add_theme_stylebox_override("normal", send_style)
+	send.add_theme_stylebox_override("hover", send_style)
+	send.add_theme_stylebox_override("pressed", send_style)
+	send.add_theme_stylebox_override("focus", send_style)
+	send.mouse_filter = Control.MOUSE_FILTER_STOP
+	box.add_child(send)
 
 
 ## 右侧竖排 + 左下横排的功能按钮。
@@ -538,15 +304,16 @@ func _build_slot_bar() -> void:
 	_slot_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_slot_bar)
 
-	# 右上竖排（自上而下）
+	# 右上竖排（HTML：right:24 top:126，6 个槽，gap 12 → 68+12=80 步进）
+	# 顺序：帮助 / 退出 / 道具 / 任务 / 设置 / 聊天
 	var right := ["help", "exit", "bag", "quest", "setting", "chat"]
 	var right_icons := ["help", "exit", "shop", "task", "setting", "chat"]
 	for i in right.size():
 		var btn := _make_slot(right[i], right_icons[i])
-		btn.position = Vector2(1280 - 24 - 68, 196 + i * 80)
+		btn.position = Vector2(1280 - 24 - 68, 126 + i * 80)
 		_slot_bar.add_child(btn)
 
-	# 左下横排
+	# 左下横排（HTML：left:24 bottom:26，3 个槽，gap 14 → 68+14=82 步进）
 	var left := ["friends", "map", "skill"]
 	var left_icons := ["friends", "map", "skill"]
 	for i in left.size():
@@ -555,7 +322,7 @@ func _build_slot_bar() -> void:
 		_slot_bar.add_child(btn)
 
 
-## 单个方形按钮。
+## 单个方形按钮（HTML .slot：68×68、圆角 17、玻璃底、图标 64% 居中）。
 func _make_slot(page_key: String, icon_name: String) -> Button:
 	var btn := Button.new()
 	btn.name = "Slot_" + page_key
@@ -565,7 +332,8 @@ func _make_slot(page_key: String, icon_name: String) -> Button:
 	btn.text = ""
 	btn.mouse_filter = Control.MOUSE_FILTER_STOP
 
-	# 图标：从素材库加载，取不到就退化成纯色方块（不崩）
+	# 图标：从素材库加载，取不到就退化成纯色方块（不崩）。
+	# HTML #avatar img / .slot img：width:64%;height:64%;object-fit:contain → 68*0.64≈43.5
 	var tex := _load_icon(icon_name)
 	if tex != null:
 		btn.icon = tex
@@ -585,6 +353,7 @@ func _make_slot(page_key: String, icon_name: String) -> Button:
 func _slot_style(lit: bool, hover: bool = false) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	if lit:
+		# .slot.on：边框淡黄 !important + 底淡黄 16% + 光晕
 		style.bg_color = Color(0.984, 0.953, 0.608, 0.16)
 		style.border_color = COLOR_PALE
 		style.set_border_width_all(2)
@@ -595,10 +364,16 @@ func _slot_style(lit: bool, hover: bool = false) -> StyleBoxFlat:
 		style.border_color = LINE if hover else LINE_SOFT
 		style.set_border_width_all(1)
 	style.set_corner_radius_all(17)
-	style.content_margin_left = 8
-	style.content_margin_right = 8
-	style.content_margin_top = 8
-	style.content_margin_bottom = 8
+	# HTML .slot 阴影：0 5px 16px rgba(0,0,0,.26)（下拉投影，近似 blur）
+	style.shadow_color = Color(0, 0, 0, 0.26)
+	style.shadow_size = 16
+	style.shadow_offset = Vector2(0, 5)
+	# 图标 64% 居中、不留 content_margin（HTML .slot 没有 padding，图标直接铺满 64%）
+	style.content_margin_left = 0
+	style.content_margin_right = 0
+	style.content_margin_top = 0
+	style.content_margin_bottom = 0
+	# Godot 默认样式有 content margin，清干净才能让 icon 真正居中
 	return style
 
 
@@ -632,7 +407,7 @@ func _build_skill_page() -> Control:
 	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	page.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	var center := Vector2(640, 340)      # 略高于正中，给底部输入条让位
+	var center := Vector2(640, 330)      # HTML：居中(640,360) + margin-top:-30（给底部输入条让位）
 	var star_r := 250.0
 	var inner_r := star_r * 0.40
 	var btn_r := 38.0
@@ -753,7 +528,7 @@ func _build_map_page() -> Control:
 	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	page.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	var center := Vector2(640, 340)
+	var center := Vector2(640, 330)      # 与技能页一致：居中(640,360)+margin-top:-30
 	var r := 202.0
 	var core := 74.0
 
@@ -804,8 +579,8 @@ func _build_list_page(list_key: String) -> Control:
 
 	var scroll := ScrollContainer.new()
 	scroll.name = "Scroll"
-	# y=160：让开 v1.6 卡片顶部状态区（状态区底缘约 146）
-	scroll.position = Vector2(410, 160)
+	# HTML：.panel 居中(640,360) + margin-top:-52 → 中心 (640,308)；列表 460×440 → (410, 88)
+	scroll.position = Vector2(410, 88)
 	scroll.size = Vector2(460, 440)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size = Vector2(460, 440)
@@ -952,10 +727,10 @@ func _build_info_page(page_key: String) -> Control:
 	page.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var scroll := ScrollContainer.new()
-	# y=160：让开 v1.6 卡片顶部状态区（状态区底缘约 146）
-	scroll.position = Vector2(360, 160)
-	scroll.size = Vector2(560, 460)
-	scroll.custom_minimum_size = Vector2(560, 460)
+	# HTML：.info-block 560 宽，max-height 560；同样上移 -52 → 中心 (640,308) → (360, 28)
+	scroll.position = Vector2(360, 28)
+	scroll.size = Vector2(560, 560)
+	scroll.custom_minimum_size = Vector2(560, 560)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	page.add_child(scroll)
 

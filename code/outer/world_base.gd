@@ -95,17 +95,10 @@ func _refresh_life_hud() -> void:
 	)
 	if _hud.has_method("set_red"):
 		_hud.call("set_red", bool(st.get("red", false)))
-	# v1.6：同一份数据也喂给 E 面板里的状态卡（面板打开时左上角隐藏，由它接管重绘）
-	if _panel != null and _panel.has_method("set_life"):
-		_panel.call(
-			"set_life",
-			float(st.get("hp", 0.0)), float(st.get("hp_max", 100.0)),
-			float(st.get("spirit", 0.0)), int(st.get("level", 1)),
-			int(st.get("kills", 0)), int(st.get("deaths", 0)),
-			float(st.get("dying_remaining", 0.0)), float(st.get("spectator_remaining", 0.0))
-		)
-		if _panel.has_method("set_red"):
-			_panel.call("set_red", bool(st.get("red", false)))
+	# v1.7：角色信息只在 HUD 左上角 #status 一处显示（严格按 HTML），
+	# 面板不做状态卡，也不再喂同一份数据过去。online 计数喂给右上角 #online。
+	if _hud.has_method("set_online"):
+		_hud.call("set_online", int(st.get("online", 0)))
 
 
 ## 战斗反馈（net_sync 的 combat_message）：命中给「部位 × 倍率 伤害」，未命中给原因。
@@ -225,16 +218,16 @@ func character_panel():
 	return _panel
 
 
-## 角色面板：用代码挂到 HUD 上（不改场景文件，和生命面板同一套做法）。
+## 角色面板：v1.7 起是**独立场景**（Scenes/outer/character_panel.tscn），实例化挂到 HUD 上。
 ## 门内外都要有，所以放在 world_base 而不是 inner_main。
 func _setup_character_panel() -> void:
 	if _panel != null or _hud == null:
 		return
-	var script: Variant = load("res://code/outer/character_panel.gd")
-	if script == null:
-		push_warning("未找到 character_panel.gd，E 面板已关闭")
+	var scene: Variant = load("res://Scenes/outer/character_panel.tscn")
+	if scene == null:
+		push_warning("未找到 character_panel.tscn，E 面板已关闭")
 		return
-	_panel = script.new()
+	_panel = scene.instantiate()
 	_panel.name = "CharacterPanel"
 	_hud.add_child(_panel)
 	if _panel.has_signal("panel_visibility_changed"):
@@ -242,14 +235,12 @@ func _setup_character_panel() -> void:
 
 
 ## 面板开合：展开时释放鼠标（要能点按钮），收起时恢复捕获（回到第一人称）。
-## v1.6：展开时把左上角状态栏藏起来（省得重复），由面板内的卡片重绘同一份数据。
+## v1.7：**不再隐藏左上角 #status**——HTML 里角色信息常驻，与面板互不影响。
 func _on_panel_visibility_changed(open_now: bool) -> void:
 	if _touch != null:
 		return
 	Input.mouse_mode = (Input.MOUSE_MODE_VISIBLE if open_now
 		else Input.MOUSE_MODE_CAPTURED)
-	if _hud != null and _hud.has_method("set_status_visible"):
-		_hud.call("set_status_visible", not open_now)
 
 
 ## E 键：展开 / 收起角色面板。

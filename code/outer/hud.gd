@@ -52,18 +52,18 @@ var _wipe_material: ShaderMaterial
 var _hint_text := ""
 var _hint_shown := false
 
-## 常驻状态栏（v1.6：**去掉头像、整体缩小**，E 面板打开时整条隐藏，由面板内卡片重绘）。
+## 常驻状态栏：严格复刻 HTML #status（v1.7：恢复头像 + 原尺寸四条 + LV 数字）。
+## **不再随 E 面板隐藏**——HTML 里 #status 一直常驻左上角，面板开关不影响它。
 var _life_root: Control
-var _life_panel: Control          ## 整个 #status 横排容器（头像清掉后的条列）
+var _life_panel: Control          ## 整个 #status 横排容器（头像 + 条列）
 var _bar_stamina: Dictionary      ## {root, fill} —— 体力
 var _bar_mana: Dictionary         ## 技能蓝
 var _bar_hp: Dictionary           ## 血量
 var _bar_spirit: Dictionary       ## 灵力（升级进度）
 var _digits_row: HBoxContainer    ## 等级数字（用素材库的 nums/*.svg）
-## 状态栏显隐强制开关：-1 = 跟随数据（第一次 set_life 即显示）；
-## 0 = 强制隐藏（E 面板打开时）；1 = 强制显示。set_life 每 0.1s 会把 visible 拉回 true，
-## 所以必须用这个标志压住它，而不是直接改 visible。
-var _status_forced := -1
+## 右上角在线人数（HTML #online）：图标 + 数字行。
+var _online_row: PanelContainer    ## 整个 #online 玻璃条（PanelContainer 自动按内容撑开）
+var _online_digits: HBoxContainer ## 在线人数的数字图标行
 ## 红名徽标（§12）：只有 state.red 为真时才露面。
 var _red_label: Label
 ## 濒死 / 旁观的中央提示（大字）。
@@ -89,16 +89,19 @@ func _ready() -> void:
 	_hint_shown = false
 	_apply_hint()
 	_build_life_ui()
+	# v1.7：首帧就用 HTML 原型的 DEFAULTS 显示角色信息（离线 / 未连服务器也能看到），
+	# 等服务端 state 来了再由 world_base 覆盖成真实数值。
+	_set_life_defaults()
 
 
 ## 运行时构建常驻状态栏与中央死亡提示（不改 .tscn，避免和现有布局打架）。
 ##
-## v1.5：左上角按 reference/ui/hud_demo.html 的样式重做——
-## **不再是文字卡片**，而是「圆形头像 + 四条颜色进度条 + 等级数字」：
-##   自上而下：体力 / 技能蓝 / 血量 / 灵力（升级进度）
-## 进度条宽度、配色、圆角、内外阴影都对齐 HTML 的 .bar / #avatar / #level。
-## v1.6：**去掉头像**（E 面板里的状态卡会重绘它），整体缩小一档：
-##   条宽 210/192/174/156 → 150/138/125/112，等级数字 27px → 20px 高。
+## v1.7：**严格复刻 HTML #status**（reference/ui/hud_demo.html）：
+##   * 左上 (22, 20)，头像 74×74 淡黄圆 + ren 图标 62% 居中；
+##   * 四条进度条：210 / 192 / 174 / 156 宽、11 高、圆角 6、gap 6；
+##   * LV 标签 13px + 等级数字图标 27 高；
+##   * **常驻显示**：E 面板打开时不隐藏（HTML 里 #status 与页面 overlay 互不影响）。
+## 顺带把右上角「在线人数」#online 也按 HTML 建出来（30px 图标 + 19px 数字）。
 func _build_life_ui() -> void:
 	_life_root = Control.new()
 	_life_root.name = "LifeRoot"
@@ -106,51 +109,83 @@ func _build_life_ui() -> void:
 	_life_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_life_root)
 
-	# #status：左上 (22, 20)，一行条列（v1.6 去掉了头像）
+	# #status：左上 (22, 20)，横排 = 头像 + 条列
 	var status := HBoxContainer.new()
 	status.name = "Status"
 	status.position = Vector2(22.0, 20.0)
-	status.add_theme_constant_override("separation", 8)
+	status.add_theme_constant_override("separation", 12)
 	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status.visible = false          # 等第一次 set_life 再露面
 	_life_panel = status
 	_life_root.add_child(status)
 
-	# #bars：左侧一列（体力 / 技能蓝 / 血量 / 灵力），宽度比 v1.5 缩一档
+	# #avatar：74×74 圆、淡黄径向渐变（Godot 用近似：淡黄底 + ren 图标 62% 叠中间）
+	var avatar := Panel.new()
+	avatar.name = "Avatar"
+	avatar.custom_minimum_size = Vector2(74, 74)
+	# HTML #status 是 align-items:flex-start：头像不被条列高度拉伸，保持正 74×74
+	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var av_style := StyleBoxFlat.new()
+	av_style.bg_color = Color(0.984, 0.953, 0.608, 1.0)   # #fbf39b（径向渐变中心色）
+	av_style.border_color = Color(1, 1, 1, 0.72)
+	av_style.set_border_width_all(2)
+	av_style.set_corner_radius_all(9999)
+	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)   # 外环 leaf
+	av_style.shadow_size = 3
+	av_style.shadow_offset = Vector2(0, 0)
+	avatar.add_theme_stylebox_override("panel", av_style)
+	status.add_child(avatar)
+	var ren_tex := _load_hud_icon("counter/ren")
+	if ren_tex != null:
+		var ren_img := TextureRect.new()
+		ren_img.texture = ren_tex
+		ren_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ren_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ren_img.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		ren_img.offset_left = 14.0
+		ren_img.offset_right = -14.0
+		ren_img.offset_top = 14.0
+		ren_img.offset_bottom = -14.0
+		ren_img.modulate = Color(1, 1, 1, 0.82)
+		ren_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		avatar.add_child(ren_img)
+
+	# #bars：左侧一列（体力 / 技能蓝 / 血量 / 灵力），HTML 原宽 210/192/174/156
 	var bars := VBoxContainer.new()
 	bars.name = "Bars"
-	bars.add_theme_constant_override("separation", 4)
+	bars.add_theme_constant_override("separation", 6)
 	bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# #bars 有 padding-top: 6px（缩小后取 4）
+	# #bars 有 padding-top: 6px
 	var bars_pad := MarginContainer.new()
-	bars_pad.add_theme_constant_override("margin_top", 4)
+	bars_pad.add_theme_constant_override("margin_top", 6)
 	bars_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bars_pad.add_child(bars)
 	status.add_child(bars_pad)
 
-	_bar_stamina = _make_bar("Stamina", 150.0, Color(0.498, 0.682, 0.424),
+	_bar_stamina = _make_bar("Stamina", 210.0, Color(0.498, 0.682, 0.424),
 		Color(0.784, 0.902, 0.690))
 	bars.add_child(_bar_stamina["root"])
-	_bar_mana = _make_bar("Mana", 138.0, Color(0.310, 0.573, 0.784),
+	_bar_mana = _make_bar("Mana", 192.0, Color(0.310, 0.573, 0.784),
 		Color(0.624, 0.816, 0.933))
 	bars.add_child(_bar_mana["root"])
-	_bar_hp = _make_bar("Hp", 125.0, Color(0.851, 0.329, 0.235),
+	_bar_hp = _make_bar("Hp", 174.0, Color(0.851, 0.329, 0.235),
 		Color(1.0, 0.604, 0.478))
 	bars.add_child(_bar_hp["root"])
-	_bar_spirit = _make_bar("Spirit", 112.0, Color(0.875, 0.663, 0.235),
+	_bar_spirit = _make_bar("Spirit", 156.0, Color(0.875, 0.663, 0.235),
 		Color(0.984, 0.953, 0.608))
 	bars.add_child(_bar_spirit["root"])
 
-	# #level：LV + 数字图（数字用素材库的 nums/*.svg，缩小到 20px 高）
+	# #level：LV 标签 + 数字图（27 高），HTML 原样
 	var level_row := HBoxContainer.new()
 	level_row.name = "Level"
 	level_row.add_theme_constant_override("separation", 2)
 	level_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	level_row.custom_minimum_size = Vector2(0, 22)
+	level_row.custom_minimum_size = Vector2(0, 30)
 
 	var lv_tag := Label.new()
 	lv_tag.text = "LV"
-	lv_tag.add_theme_font_size_override("font_size", 11)
+	lv_tag.add_theme_font_size_override("font_size", 13)
 	lv_tag.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.8))
 	lv_tag.add_theme_constant_override("outline_size", 3)
 	lv_tag.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
@@ -198,6 +233,47 @@ func _build_life_ui() -> void:
 	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_toast_label.visible = false
 	_life_root.add_child(_toast_label)
+
+	# #online：右上 (right 24, top 24)，玻璃条 = 30px 图标 + 19px 数字（HTML 原样）
+	# PanelContainer：自动按「content margin + 子节点」撑开，等价 HTML 内边距撑开模型
+	var online := PanelContainer.new()
+	online.name = "Online"
+	online.position = Vector2(1280 - 24 - 160, 24)
+	online.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var online_style := StyleBoxFlat.new()
+	online_style.bg_color = Color(1, 1, 1, 0.10)
+	online_style.border_color = Color(1, 1, 1, 0.28)
+	online_style.set_border_width_all(1)
+	online_style.set_corner_radius_all(22)
+	online_style.content_margin_left = 7
+	online_style.content_margin_right = 15
+	online_style.content_margin_top = 7
+	online_style.content_margin_bottom = 7
+	online.add_theme_stylebox_override("panel", online_style)
+	_online_row = online
+	_life_root.add_child(online)
+
+	var online_box := HBoxContainer.new()
+	online_box.add_theme_constant_override("separation", 7)
+	online_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	online.add_child(online_box)
+
+	var online_icon := _load_hud_icon("counter/online_counter")
+	if online_icon != null:
+		var icon_img := TextureRect.new()
+		icon_img.texture = online_icon
+		icon_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon_img.custom_minimum_size = Vector2(30, 30)
+		icon_img.size = Vector2(30, 30)
+		icon_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		online_box.add_child(icon_img)
+
+	_online_digits = HBoxContainer.new()
+	_online_digits.name = "Digits"
+	_online_digits.add_theme_constant_override("separation", 1)
+	_online_digits.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	online_box.add_child(_online_digits)
 
 
 func _make_label(size: int, color: Color) -> Label:
@@ -356,8 +432,9 @@ func _set_level_digits(level: int) -> void:
 		img.texture = tex
 		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		img.custom_minimum_size = Vector2(13.0, 20.0)
-		img.size = Vector2(13.0, 20.0)
+		img.custom_minimum_size = Vector2(18.0, 27.0)
+		img.size = Vector2(18.0, 27.0)
+		img.size_flags_vertical = Control.SIZE_SHRINK_CENTER   # 保持 27 高（HTML .level img），行内上下居中
 		img.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_digits_row.add_child(img)
 
@@ -377,9 +454,8 @@ func set_life(
 ) -> void:
 	if _life_panel == null:
 		return
-	# E 面板打开时（_status_forced == 0）左上角整条隐藏，由面板内卡片重绘；
-	# 其余情况照常显示（第一次 set_life 露面）。
-	_life_panel.visible = (_status_forced != 0)
+	# v1.7：左上角状态栏**常驻显示**（严格按 HTML），不再随 E 面板隐藏。
+	_life_panel.visible = true
 
 	# F3 调试面板的原始数值（生命 123/150、灵力、等级、击杀/死亡）
 	if _life_label != null:
@@ -425,13 +501,76 @@ func set_life(
 		_death_label.visible = false
 
 
-## 状态栏显隐（E 面板打开时 world_base 会调它）。
-## visible=true 解除强制隐藏（后续 set_life 照常显示）；
-## visible=false 强制隐藏左上角状态栏，直到再次调 true 或 world_base 重新喂数据。
+## 状态栏显隐（历史接口：v1.6 时 E 面板要隐藏左上角；v1.7 严格按 HTML 常驻，
+## 调用方不再传 false。保留此方法只为外部兼容——传入 false 也不再真正隐藏）。
 func set_status_visible(value: bool) -> void:
-	_status_forced = -1 if value else 0
 	if _life_panel != null:
-		_life_panel.visible = (_status_forced != 0)
+		_life_panel.visible = true
+
+
+## 首帧显示 HTML 原型的默认角色信息（离线也能看到；等服务器数据来了再覆盖）。
+func _set_life_defaults() -> void:
+	# HTML DEFAULTS：hp 82/100、stamina 64/100、mana 41/100、spiritTotal 0 → level 0
+	set_life(82.0, 100.0, 0.0, 0, 0, 0, 0.0, 0.0, 64.0, 100.0, 41.0, 100.0)
+	set_online(103521)
+	_show_online(true)
+
+
+## 设置右上角在线人数（HTML #online 的数字，带千分位逗号）。
+func set_online(value: int) -> void:
+	if _online_digits == null:
+		return
+	var text := str(value)
+	# 千分位：从右往左每 3 位插一个分隔点
+	var formatted := ""
+	var count := 0
+	for i in range(text.length() - 1, -1, -1):
+		formatted = text[i] + formatted
+		count += 1
+		if count % 3 == 0 and i > 0:
+			formatted = "," + formatted
+	_set_digit_icons(_online_digits, formatted, 19.0)
+
+
+## 右上角在线条显隐（数据到达后再露面）。
+func _show_online(show: bool) -> void:
+	if _online_row != null:
+		_online_row.visible = show
+
+
+## 把一串字符（可含逗号）渲染成一排数字图标，高度统一。
+func _set_digit_icons(row: HBoxContainer, text: String, height: float) -> void:
+	for child in row.get_children():
+		row.remove_child(child)
+		child.queue_free()
+	for ch in text:
+		if ch == ",":
+			var sep := ColorRect.new()
+			sep.color = Color(0.984, 0.953, 0.608, 0.9)
+			sep.custom_minimum_size = Vector2(4, 4)
+			sep.size = Vector2(4, 4)
+			sep.size_flags_vertical = Control.SIZE_SHRINK_CENTER   # 保持 4×4 圆点（否则会被行高拉成竖条）
+			sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			row.add_child(sep)
+			continue
+		var tex := _load_num_icon(ch)
+		if tex == null:
+			var lbl := Label.new()
+			lbl.text = ch
+			lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			lbl.add_theme_font_size_override("font_size", 16)
+			lbl.add_theme_color_override("font_color", Color(0.984, 0.953, 0.608))
+			row.add_child(lbl)
+			continue
+		var img := TextureRect.new()
+		img.texture = tex
+		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		img.custom_minimum_size = Vector2(height * 0.67, height)
+		img.size = Vector2(height * 0.67, height)
+		img.size_flags_vertical = Control.SIZE_SHRINK_CENTER   # 保持 height 高（HTML 27px），行内上下居中
+		img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(img)
 
 
 func _format_seconds(total: float) -> String:
@@ -444,10 +583,9 @@ func _format_seconds(total: float) -> String:
 func set_red(value: bool) -> void:
 	if _red_label == null:
 		return
-	_red_label.visible = value and (_status_forced != 0)
+	_red_label.visible = value
 	_red_label.text = "红名 · 可被无限制攻击"
-	if value and _life_panel != null and _status_forced != 0:
-		# 红名可能先于生命数据到达（刚登录那几帧）：别让徽标藏在隐藏的面板里
+	if value and _life_panel != null:
 		_life_panel.visible = true
 
 

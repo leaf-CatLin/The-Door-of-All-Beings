@@ -1,0 +1,7 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://code/outer/character_panel.gd" id="1_charpanel"]
+
+[node name="CharacterPanel" type="CanvasLayer"]
+layer = 1
+script = ExtResource("1_charpanel")
