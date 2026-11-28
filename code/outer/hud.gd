@@ -3,7 +3,8 @@ extends CanvasLayer
 ## 全部节点的 mouse_filter 都是 IGNORE，绝不抢鼠标事件（否则鼠标视角会被面板吃掉）。
 ##
 ## 默认状态是一块干净的画面，没有任何常驻文字：
-##   F3 —— 显示 / 隐藏左上角调试面板（帧率、网络延迟、速度、坐标、朝向）
+##   F3 —— 显示 / 隐藏调试面板（独立顶层 CanvasLayer，永远压在 E 角色面板之上；
+##         内容：帧率、延迟、速度、坐标、朝向 + 生命 / 灵力 / 等级等原始数值）
 ##   H  —— 显示 / 隐藏顶部按键说明
 ##
 ## 运行时构建的两块信息（v1.4）：
@@ -34,12 +35,16 @@ const TOAST_FADE := 0.35
 @onready var _flash: ColorRect = $Flash
 @onready var _wipe: ColorRect = $Wipe
 @onready var _hint: Label = $HintLabel
-@onready var _info_panel: PanelContainer = $InfoPanel
-@onready var _fps_label: Label = $InfoPanel/VBox/Fps
-@onready var _latency_label: Label = $InfoPanel/VBox/Latency
-@onready var _speed_label: Label = $InfoPanel/VBox/Speed
-@onready var _coords_label: Label = $InfoPanel/VBox/Coords
-@onready var _facing_label: Label = $InfoPanel/VBox/Facing
+@onready var _info_panel: PanelContainer = $DebugLayer/InfoPanel
+@onready var _fps_label: Label = $DebugLayer/InfoPanel/VBox/Fps
+@onready var _latency_label: Label = $DebugLayer/InfoPanel/VBox/Latency
+@onready var _speed_label: Label = $DebugLayer/InfoPanel/VBox/Speed
+@onready var _coords_label: Label = $DebugLayer/InfoPanel/VBox/Coords
+@onready var _facing_label: Label = $DebugLayer/InfoPanel/VBox/Facing
+@onready var _life_label: Label = $DebugLayer/InfoPanel/VBox/Life
+@onready var _spirit_label: Label = $DebugLayer/InfoPanel/VBox/Spirit
+@onready var _level_label: Label = $DebugLayer/InfoPanel/VBox/Level
+@onready var _kd_label: Label = $DebugLayer/InfoPanel/VBox/Kd
 
 var _flash_tween: Tween
 var _wipe_material: ShaderMaterial
@@ -47,14 +52,18 @@ var _wipe_material: ShaderMaterial
 var _hint_text := ""
 var _hint_shown := false
 
-## 常驻状态栏（v1.5 按 HTML 原型重做：头像 + 四条 + 等级）。
+## 常驻状态栏（v1.6：**去掉头像、整体缩小**，E 面板打开时整条隐藏，由面板内卡片重绘）。
 var _life_root: Control
-var _life_panel: Control          ## 整个 #status 横排容器（头像 + 条列）
+var _life_panel: Control          ## 整个 #status 横排容器（头像清掉后的条列）
 var _bar_stamina: Dictionary      ## {root, fill} —— 体力
 var _bar_mana: Dictionary         ## 技能蓝
 var _bar_hp: Dictionary           ## 血量
 var _bar_spirit: Dictionary       ## 灵力（升级进度）
 var _digits_row: HBoxContainer    ## 等级数字（用素材库的 nums/*.svg）
+## 状态栏显隐强制开关：-1 = 跟随数据（第一次 set_life 即显示）；
+## 0 = 强制隐藏（E 面板打开时）；1 = 强制显示。set_life 每 0.1s 会把 visible 拉回 true，
+## 所以必须用这个标志压住它，而不是直接改 visible。
+var _status_forced := -1
 ## 红名徽标（§12）：只有 state.red 为真时才露面。
 var _red_label: Label
 ## 濒死 / 旁观的中央提示（大字）。
@@ -88,6 +97,8 @@ func _ready() -> void:
 ## **不再是文字卡片**，而是「圆形头像 + 四条颜色进度条 + 等级数字」：
 ##   自上而下：体力 / 技能蓝 / 血量 / 灵力（升级进度）
 ## 进度条宽度、配色、圆角、内外阴影都对齐 HTML 的 .bar / #avatar / #level。
+## v1.6：**去掉头像**（E 面板里的状态卡会重绘它），整体缩小一档：
+##   条宽 210/192/174/156 → 150/138/125/112，等级数字 27px → 20px 高。
 func _build_life_ui() -> void:
 	_life_root = Control.new()
 	_life_root.name = "LifeRoot"
@@ -95,83 +106,51 @@ func _build_life_ui() -> void:
 	_life_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_life_root)
 
-	# #status：左上 (22, 20)，横排（头像 + 右侧一列条）
+	# #status：左上 (22, 20)，一行条列（v1.6 去掉了头像）
 	var status := HBoxContainer.new()
 	status.name = "Status"
 	status.position = Vector2(22.0, 20.0)
-	status.add_theme_constant_override("separation", 12)
+	status.add_theme_constant_override("separation", 8)
 	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status.visible = false          # 等第一次 set_life 再露面
 	_life_panel = status
 	_life_root.add_child(status)
 
-	# #avatar：74×74 圆形，径向渐变的头像底
-	var avatar := Panel.new()
-	avatar.name = "Avatar"
-	avatar.custom_minimum_size = Vector2(74.0, 74.0)
-	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var av_style := StyleBoxFlat.new()
-	av_style.bg_color = Color(0.984, 0.953, 0.608, 1.0)   # 渐变近似成淡黄实心
-	av_style.border_color = Color(1, 1, 1, 0.72)
-	av_style.set_border_width_all(2)
-	av_style.set_corner_radius_all(9999)
-	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)
-	av_style.shadow_size = 6
-	avatar.add_theme_stylebox_override("panel", av_style)
-	status.add_child(avatar)
-
-	# 头像内容（有图标就贴，没有就空着——圆形底已经在）
-	var avatar_icon := _load_hud_icon("counter/ren")
-	if avatar_icon != null:
-		var tex := TextureRect.new()
-		tex.texture = avatar_icon
-		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		tex.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		tex.offset_left = 14.0
-		tex.offset_right = -14.0
-		tex.offset_top = 14.0
-		tex.offset_bottom = -14.0
-		tex.modulate = Color(1, 1, 1, 0.82)
-		tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		avatar.add_child(tex)
-
-	# #bars：右侧一列（体力 / 技能蓝 / 血量 / 灵力）
+	# #bars：左侧一列（体力 / 技能蓝 / 血量 / 灵力），宽度比 v1.5 缩一档
 	var bars := VBoxContainer.new()
 	bars.name = "Bars"
-	bars.add_theme_constant_override("separation", 6)
+	bars.add_theme_constant_override("separation", 4)
 	bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# #bars 有 padding-top: 6px
+	# #bars 有 padding-top: 6px（缩小后取 4）
 	var bars_pad := MarginContainer.new()
-	bars_pad.add_theme_constant_override("margin_top", 6)
+	bars_pad.add_theme_constant_override("margin_top", 4)
 	bars_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bars_pad.add_child(bars)
 	status.add_child(bars_pad)
 
-	_bar_stamina = _make_bar("Stamina", 210.0, Color(0.498, 0.682, 0.424),
+	_bar_stamina = _make_bar("Stamina", 150.0, Color(0.498, 0.682, 0.424),
 		Color(0.784, 0.902, 0.690))
 	bars.add_child(_bar_stamina["root"])
-	_bar_mana = _make_bar("Mana", 192.0, Color(0.310, 0.573, 0.784),
+	_bar_mana = _make_bar("Mana", 138.0, Color(0.310, 0.573, 0.784),
 		Color(0.624, 0.816, 0.933))
 	bars.add_child(_bar_mana["root"])
-	_bar_hp = _make_bar("Hp", 174.0, Color(0.851, 0.329, 0.235),
+	_bar_hp = _make_bar("Hp", 125.0, Color(0.851, 0.329, 0.235),
 		Color(1.0, 0.604, 0.478))
 	bars.add_child(_bar_hp["root"])
-	_bar_spirit = _make_bar("Spirit", 156.0, Color(0.875, 0.663, 0.235),
+	_bar_spirit = _make_bar("Spirit", 112.0, Color(0.875, 0.663, 0.235),
 		Color(0.984, 0.953, 0.608))
 	bars.add_child(_bar_spirit["root"])
 
-	# #level：LV + 数字图（数字用素材库的 nums/*.svg）
+	# #level：LV + 数字图（数字用素材库的 nums/*.svg，缩小到 20px 高）
 	var level_row := HBoxContainer.new()
 	level_row.name = "Level"
 	level_row.add_theme_constant_override("separation", 2)
 	level_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	level_row.custom_minimum_size = Vector2(0, 30)
+	level_row.custom_minimum_size = Vector2(0, 22)
 
 	var lv_tag := Label.new()
 	lv_tag.text = "LV"
-	lv_tag.add_theme_font_size_override("font_size", 13)
+	lv_tag.add_theme_font_size_override("font_size", 11)
 	lv_tag.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.8))
 	lv_tag.add_theme_constant_override("outline_size", 3)
 	lv_tag.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
@@ -186,7 +165,7 @@ func _build_life_ui() -> void:
 	bars.add_child(level_row)
 
 	# 红名徽标（§12）：保留，但不是卡片，是一行小字，压在条下面
-	_red_label = _make_label(14, COLOR_RED_NAME)
+	_red_label = _make_label(12, COLOR_RED_NAME)
 	_red_label.name = "RedName"
 	_red_label.visible = false
 	bars.add_child(_red_label)
@@ -369,7 +348,7 @@ func _set_level_digits(level: int) -> void:
 			# 素材缺失就退化成文字，不让数字整体消失
 			var lbl := Label.new()
 			lbl.text = ch
-			lbl.add_theme_font_size_override("font_size", 22)
+			lbl.add_theme_font_size_override("font_size", 16)
 			lbl.add_theme_color_override("font_color", Color(0.984, 0.953, 0.608))
 			_digits_row.add_child(lbl)
 			continue
@@ -377,8 +356,8 @@ func _set_level_digits(level: int) -> void:
 		img.texture = tex
 		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		img.custom_minimum_size = Vector2(18.0, 27.0)
-		img.size = Vector2(18.0, 27.0)
+		img.custom_minimum_size = Vector2(13.0, 20.0)
+		img.size = Vector2(13.0, 20.0)
 		img.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_digits_row.add_child(img)
 
@@ -389,6 +368,7 @@ func _set_level_digits(level: int) -> void:
 ## 参数：体力 / 技能蓝 / 血量（各带上限）、灵力（等级内的升级进度）、等级。
 ## 注意：服务端 state 目前只权威下发 hp / spirit / level，
 ## 体力与技能蓝暂时按 hp 的比例给个占位值，等协议补字段再接。
+## v1.6：顺带把原始数值（生命 x/上限、灵力、等级、击杀/死亡）刷进 F3 调试面板。
 func set_life(
 	hp: float, hp_max: float, spirit: float, level: int,
 	kills: int, deaths: int, dying_remaining: float, spectator_remaining: float,
@@ -397,7 +377,20 @@ func set_life(
 ) -> void:
 	if _life_panel == null:
 		return
-	_life_panel.visible = true
+	# E 面板打开时（_status_forced == 0）左上角整条隐藏，由面板内卡片重绘；
+	# 其余情况照常显示（第一次 set_life 露面）。
+	_life_panel.visible = (_status_forced != 0)
+
+	# F3 调试面板的原始数值（生命 123/150、灵力、等级、击杀/死亡）
+	if _life_label != null:
+		_life_label.text = "生命 %.0f / %.0f" % [hp, maxf(hp_max, 1.0)]
+	if _spirit_label != null:
+		_spirit_label.text = "灵力 %.0f（本级 %.0f/%d）" % [
+			maxf(spirit, 0.0), fmod(maxf(spirit, 0.0), float(maxi(level + 1, 1))), maxi(level + 1, 1)]
+	if _level_label != null:
+		_level_label.text = "等级 %d" % level
+	if _kd_label != null:
+		_kd_label.text = "击杀 %d · 死亡 %d" % [kills, deaths]
 
 	var hp_cap := maxf(hp_max, 1.0)
 	_set_bar_ratio(_bar_hp, hp / hp_cap)
@@ -432,6 +425,15 @@ func set_life(
 		_death_label.visible = false
 
 
+## 状态栏显隐（E 面板打开时 world_base 会调它）。
+## visible=true 解除强制隐藏（后续 set_life 照常显示）；
+## visible=false 强制隐藏左上角状态栏，直到再次调 true 或 world_base 重新喂数据。
+func set_status_visible(value: bool) -> void:
+	_status_forced = -1 if value else 0
+	if _life_panel != null:
+		_life_panel.visible = (_status_forced != 0)
+
+
 func _format_seconds(total: float) -> String:
 	var seconds := int(ceil(maxf(total, 0.0)))
 	return "%02d:%02d" % [seconds / 60, seconds % 60]
@@ -442,9 +444,9 @@ func _format_seconds(total: float) -> String:
 func set_red(value: bool) -> void:
 	if _red_label == null:
 		return
-	_red_label.visible = value
+	_red_label.visible = value and (_status_forced != 0)
 	_red_label.text = "红名 · 可被无限制攻击"
-	if value and _life_panel != null:
+	if value and _life_panel != null and _status_forced != 0:
 		# 红名可能先于生命数据到达（刚登录那几帧）：别让徽标藏在隐藏的面板里
 		_life_panel.visible = true
 

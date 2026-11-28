@@ -36,20 +36,23 @@ theme_override_font_sizes/font_size = 18
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="InfoPanel" type="PanelContainer" parent="."]
+[node name="DebugLayer" type="CanvasLayer" parent="."]
+layer = 90
+
+[node name="InfoPanel" type="PanelContainer" parent="DebugLayer"]
 visible = false
 offset_left = 22.0
-offset_top = 20.0
+offset_top = 100.0
 offset_right = 430.0
-offset_bottom = 210.0
+offset_bottom = 340.0
 mouse_filter = 2
 
-[node name="VBox" type="VBoxContainer" parent="InfoPanel"]
+[node name="VBox" type="VBoxContainer" parent="DebugLayer/InfoPanel"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 4
 
-[node name="Title" type="Label" parent="InfoPanel/VBox"]
+[node name="Title" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.7, 0.92, 1, 0.95)
@@ -57,7 +60,7 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 17
 text = "众生之门 · 第一人称（同人复刻）"
 
-[node name="Help" type="Label" parent="InfoPanel/VBox"]
+[node name="Help" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
@@ -65,7 +68,7 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 14
 text = "非官方同人 · 仅供学习交流 · 非商业用途"
 
-[node name="Fps" type="Label" parent="InfoPanel/VBox"]
+[node name="Fps" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
@@ -73,7 +76,7 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 14
 text = "帧率 0 FPS"
 
-[node name="Latency" type="Label" parent="InfoPanel/VBox"]
+[node name="Latency" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
@@ -81,7 +84,7 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 14
 text = "延迟 —（未连接）"
 
-[node name="Speed" type="Label" parent="InfoPanel/VBox"]
+[node name="Speed" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
@@ -89,7 +92,7 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 14
 text = "速度 0.0 m/s"
 
-[node name="Coords" type="Label" parent="InfoPanel/VBox"]
+[node name="Coords" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
@@ -97,13 +100,45 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 14
 text = "坐标 X 0.0   Y 0.0   Z 0.0"
 
-[node name="Facing" type="Label" parent="InfoPanel/VBox"]
+[node name="Facing" type="Label" parent="DebugLayer/InfoPanel/VBox"]
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
 theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 14
 text = "朝向 北（0°）"
+
+[node name="Life" type="Label" parent="DebugLayer/InfoPanel/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 14
+text = "生命 0 / 0"
+
+[node name="Spirit" type="Label" parent="DebugLayer/InfoPanel/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 14
+text = "灵力 0（本级 0%）"
+
+[node name="Level" type="Label" parent="DebugLayer/InfoPanel/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 14
+text = "等级 0"
+
+[node name="Kd" type="Label" parent="DebugLayer/InfoPanel/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 14
+text = "击杀 0 · 死亡 0"
 
 [node name="Flash" type="ColorRect" parent="."]
 anchors_preset = 15

@@ -95,6 +95,17 @@ func _refresh_life_hud() -> void:
 	)
 	if _hud.has_method("set_red"):
 		_hud.call("set_red", bool(st.get("red", false)))
+	# v1.6：同一份数据也喂给 E 面板里的状态卡（面板打开时左上角隐藏，由它接管重绘）
+	if _panel != null and _panel.has_method("set_life"):
+		_panel.call(
+			"set_life",
+			float(st.get("hp", 0.0)), float(st.get("hp_max", 100.0)),
+			float(st.get("spirit", 0.0)), int(st.get("level", 1)),
+			int(st.get("kills", 0)), int(st.get("deaths", 0)),
+			float(st.get("dying_remaining", 0.0)), float(st.get("spectator_remaining", 0.0))
+		)
+		if _panel.has_method("set_red"):
+			_panel.call("set_red", bool(st.get("red", false)))
 
 
 ## 战斗反馈（net_sync 的 combat_message）：命中给「部位 × 倍率 伤害」，未命中给原因。
@@ -231,11 +242,14 @@ func _setup_character_panel() -> void:
 
 
 ## 面板开合：展开时释放鼠标（要能点按钮），收起时恢复捕获（回到第一人称）。
+## v1.6：展开时把左上角状态栏藏起来（省得重复），由面板内的卡片重绘同一份数据。
 func _on_panel_visibility_changed(open_now: bool) -> void:
 	if _touch != null:
 		return
 	Input.mouse_mode = (Input.MOUSE_MODE_VISIBLE if open_now
 		else Input.MOUSE_MODE_CAPTURED)
+	if _hud != null and _hud.has_method("set_status_visible"):
+		_hud.call("set_status_visible", not open_now)
 
 
 ## E 键：展开 / 收起角色面板。
