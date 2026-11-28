@@ -81,7 +81,19 @@ var _peer := StreamPeerTCP.new()
 var _rx := PackedByteArray()
 var _inbox: Array = []
 ## 请求串行化锁（GDScript 里用 bool + await 当互斥锁用）。
+## 注意：这锁不是"活跃请求"的标志，而是"属于本次请求的生命周期标志"。
+## 协程可能在 await 中途被终止（场景切换 / 节点释放），_busy=false 那行永不执行，
+## 锁就滞留成"僵尸锁"——同一 TcpClient 重连成功后 hello 会卡在 `while _busy` 自旋，
+## 从不 put_data，服务器侧表现为"连接建立 → 零字节 → 读超时断开"。
+## 因此锁等待必须超时抢占（_BUSY_STEAL_MSEC），连接过渡也必须主动清锁（见 connect_to / disconnect）。
 var _busy := false
+## 锁占用令牌（单调递增）：只有"当前持有者"的收尾才能清锁。
+## 连接过渡（_release_busy）与超时抢占都会提升令牌，让旧协程的收尾
+## （await 被杀后残留 / 慢请求兜底返回）无法误清新请求占用的锁。
+var _busy_token := 0
+## 锁等待抢占线（毫秒）：超过说明持有者已死（或连接已断），强制续跑而不是无限自旋。
+## 与 _release_busy 一起保证"僵尸锁"不会让同一条 TCP 会话变成零字节空转。
+const _BUSY_STEAL_MSEC := 1000
 var _connecting := false
 var _was_connected := false
 
@@ -132,6 +144,8 @@ func connect_to(host: String, port: int) -> bool:
 			token_expire = 0
 			reset_rtt()
 			_connecting = false
+			# 新连接 = 新流水：任何残留/在飞的请求都属旧连接，清掉僵尸锁（见 _release_busy_on_reconnect）。
+			_release_busy_on_reconnect()
 			# v1.3：建连后服务端不发任何帧；Token 随首个 hello 响应下发（见 game_api）
 			_set_connected(true)
 			return true
@@ -141,6 +155,7 @@ func connect_to(host: String, port: int) -> bool:
 
 	_connecting = false
 	_peer.disconnect_from_host()
+	_release_busy_on_reconnect()
 	_set_connected(false)
 	return false
 
@@ -151,6 +166,7 @@ func disconnect_from_server() -> void:
 	_inbox.clear()
 	clear_token()
 	reset_rtt()
+	_release_busy_on_reconnect()
 	_set_connected(false)
 
 
@@ -223,6 +239,9 @@ func _process(_delta: float) -> void:
 	if status != StreamPeerTCP.STATUS_CONNECTED:
 		if _was_connected:
 			reset_rtt()
+			# 服务器掉线 / 重启：本帧就释放可能残留的僵尸锁（在飞请求的协程
+			# 会被 _request_once 自己的 DISCONNECTED 兜底释放掉，这里处理被杀的协程）。
+			_release_busy_on_reconnect()
 			_set_connected(false)
 		return
 
@@ -306,16 +325,43 @@ static func _parse_json(text: String) -> Dictionary:
 
 # ---------------------------------------------------------------- 发请求
 
+## _busy 锁的获取：等待不超过 _BUSY_STEAL_MSEC（僵尸锁超时抢占），返回本次占用令牌。
+## 令牌用于 request/request_batch 的收尾：只有令牌仍然匹配才清 _busy，
+## 防止"被杀协程的兜底返回 / 慢请求超时返回"误清新请求的锁。
+func _acquire_busy() -> int:
+	var wait_start := Time.get_ticks_msec()
+	while _busy:
+		if Time.get_ticks_msec() - wait_start > _BUSY_STEAL_MSEC:
+			break
+		await get_tree().process_frame
+	_busy = true
+	_busy_token += 1
+	return _busy_token
+
+
+## 对应 _acquire_busy 的收尾：仅当令牌仍归属本协程时清锁（防误清新请求）。
+func _release_busy(token: int) -> void:
+	if token == _busy_token:
+		_busy = false
+
+
+## 连接过渡统一调用：连接已被替换 / 断开时，任何仍在飞或残留的请求协程都属于旧连接，
+## 直接升级令牌并把锁让出来（旧协程收尾时令牌不匹配，不会误清新流水）。
+func _release_busy_on_reconnect() -> void:
+	_busy_token += 1
+	_busy = false
+
+
 ## 发送一条请求并等待对应响应（await）。返回统一结构的 Dictionary。
 ##
 ## 返回：{kind, ok, action, code, message, data}
 ## 网络层错误用伪 code：DISCONNECTED / NETWORK_ERROR / TIMEOUT。
+## _busy 只是"上次请求的生命周期标志"：协程被杀（场景切换 / 节点释放）时会滞留成
+## 僵尸锁，所以锁等待不能无限自旋（_acquire_busy 超时抢占），连接过渡也必须清锁。
 func request(action: String, action_data := "", device_hex := "", user_id := "") -> Dictionary:
-	while _busy:
-		await get_tree().process_frame
-	_busy = true
+	var token := await _acquire_busy()
 	var resp := await _request_once(action, action_data, device_hex, user_id)
-	_busy = false
+	_release_busy(token)
 	return resp
 
 
@@ -356,12 +402,11 @@ static func _fake_fail(code: String, message: String) -> Dictionary:
 ## 发送一条批量请求（v1.3）：一条报文携带多个动作，服务端按序返回多帧。
 ## calls 形如 [["state","1&2&3&4"], ["peers",""]]。返回与 calls 等长的响应数组：
 ## 服务端只回了一帧（报文级错误）时，末尾会补成**同一条错误码**（不是全部 TIMEOUT）。
+## 锁等待与 request 同规则：僵尸锁超时抢占（_acquire_busy），令牌化收尾。
 func request_batch(calls: Array, device_hex := "", user_id := "") -> Array:
-	while _busy:
-		await get_tree().process_frame
-	_busy = true
+	var token := await _acquire_busy()
 	var res := await _request_batch_once(calls, device_hex, user_id)
-	_busy = false
+	_release_busy(token)
 	return res
 
 
