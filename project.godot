@@ -23,6 +23,10 @@ GameTransition="*res://code/outer/game_transition.gd"
 
 [display]
 
+# 与 reference/ui/hud_demo.html 的 1280×720 设计稿对齐：
+# 所有 HUD / 面板坐标都按这个基准铺，窗口拉伸时画布自动缩放。
+window/size/viewport_width=1280
+window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 

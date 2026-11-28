@@ -47,12 +47,14 @@ var _wipe_material: ShaderMaterial
 var _hint_text := ""
 var _hint_shown := false
 
-## 常驻状态面板：生命 / 灵力 / 等级 / 击杀 / 死亡（由 world_base 每 0.1 秒喂一次）。
+## 常驻状态栏（v1.5 按 HTML 原型重做：头像 + 四条 + 等级）。
 var _life_root: Control
-var _life_panel: PanelContainer
-var _hp_label: Label
-var _level_label: Label
-var _spirit_label: Label
+var _life_panel: Control          ## 整个 #status 横排容器（头像 + 条列）
+var _bar_stamina: Dictionary      ## {root, fill} —— 体力
+var _bar_mana: Dictionary         ## 技能蓝
+var _bar_hp: Dictionary           ## 血量
+var _bar_spirit: Dictionary       ## 灵力（升级进度）
+var _digits_row: HBoxContainer    ## 等级数字（用素材库的 nums/*.svg）
 ## 红名徽标（§12）：只有 state.red 为真时才露面。
 var _red_label: Label
 ## 濒死 / 旁观的中央提示（大字）。
@@ -60,6 +62,12 @@ var _death_label: Label
 ## 战斗提示（命中 / 未命中）的一条短提示。
 var _toast_label: Label
 var _toast_tween: Tween
+
+## 数字图标的缓存：key = "0".."9" -> Texture2D
+const NUM_DIR := "res://assets/icons/nums/"
+const HUD_ICON_DIR := "res://assets/icons/buttons/hud/"
+static var _num_cache: Dictionary = {}
+static var _hud_icon_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -74,7 +82,12 @@ func _ready() -> void:
 	_build_life_ui()
 
 
-## 运行时构建常驻状态面板与中央死亡提示（不改 .tscn，避免和现有布局打架）。
+## 运行时构建常驻状态栏与中央死亡提示（不改 .tscn，避免和现有布局打架）。
+##
+## v1.5：左上角按 reference/ui/hud_demo.html 的样式重做——
+## **不再是文字卡片**，而是「圆形头像 + 四条颜色进度条 + 等级数字」：
+##   自上而下：体力 / 技能蓝 / 血量 / 灵力（升级进度）
+## 进度条宽度、配色、圆角、内外阴影都对齐 HTML 的 .bar / #avatar / #level。
 func _build_life_ui() -> void:
 	_life_root = Control.new()
 	_life_root.name = "LifeRoot"
@@ -82,31 +95,101 @@ func _build_life_ui() -> void:
 	_life_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_life_root)
 
-	var panel := PanelContainer.new()
-	panel.name = "LifePanel"
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.position = Vector2(20.0, 20.0)
-	panel.add_theme_stylebox_override("panel", _make_panel_style())
-	# 门外大厅没有联机层，也不该显示空血条：等第一次 set_life 再露面
-	panel.visible = false
-	_life_panel = panel
-	_life_root.add_child(panel)
+	# #status：左上 (22, 20)，横排（头像 + 右侧一列条）
+	var status := HBoxContainer.new()
+	status.name = "Status"
+	status.position = Vector2(22.0, 20.0)
+	status.add_theme_constant_override("separation", 12)
+	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status.visible = false          # 等第一次 set_life 再露面
+	_life_panel = status
+	_life_root.add_child(status)
 
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 2)
-	panel.add_child(box)
+	# #avatar：74×74 圆形，径向渐变的头像底
+	var avatar := Panel.new()
+	avatar.name = "Avatar"
+	avatar.custom_minimum_size = Vector2(74.0, 74.0)
+	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var av_style := StyleBoxFlat.new()
+	av_style.bg_color = Color(0.984, 0.953, 0.608, 1.0)   # 渐变近似成淡黄实心
+	av_style.border_color = Color(1, 1, 1, 0.72)
+	av_style.set_border_width_all(2)
+	av_style.set_corner_radius_all(9999)
+	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)
+	av_style.shadow_size = 6
+	avatar.add_theme_stylebox_override("panel", av_style)
+	status.add_child(avatar)
 
-	_hp_label = _make_label(20, COLOR_NORMAL)
-	_level_label = _make_label(16, COLOR_NORMAL)
-	_spirit_label = _make_label(16, Color(0.72, 0.88, 1.0, 0.85))
-	_red_label = _make_label(16, COLOR_RED_NAME)
+	# 头像内容（有图标就贴，没有就空着——圆形底已经在）
+	var avatar_icon := _load_hud_icon("counter/ren")
+	if avatar_icon != null:
+		var tex := TextureRect.new()
+		tex.texture = avatar_icon
+		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tex.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		tex.offset_left = 14.0
+		tex.offset_right = -14.0
+		tex.offset_top = 14.0
+		tex.offset_bottom = -14.0
+		tex.modulate = Color(1, 1, 1, 0.82)
+		tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		avatar.add_child(tex)
+
+	# #bars：右侧一列（体力 / 技能蓝 / 血量 / 灵力）
+	var bars := VBoxContainer.new()
+	bars.name = "Bars"
+	bars.add_theme_constant_override("separation", 6)
+	bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# #bars 有 padding-top: 6px
+	var bars_pad := MarginContainer.new()
+	bars_pad.add_theme_constant_override("margin_top", 6)
+	bars_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bars_pad.add_child(bars)
+	status.add_child(bars_pad)
+
+	_bar_stamina = _make_bar("Stamina", 210.0, Color(0.498, 0.682, 0.424),
+		Color(0.784, 0.902, 0.690))
+	bars.add_child(_bar_stamina["root"])
+	_bar_mana = _make_bar("Mana", 192.0, Color(0.310, 0.573, 0.784),
+		Color(0.624, 0.816, 0.933))
+	bars.add_child(_bar_mana["root"])
+	_bar_hp = _make_bar("Hp", 174.0, Color(0.851, 0.329, 0.235),
+		Color(1.0, 0.604, 0.478))
+	bars.add_child(_bar_hp["root"])
+	_bar_spirit = _make_bar("Spirit", 156.0, Color(0.875, 0.663, 0.235),
+		Color(0.984, 0.953, 0.608))
+	bars.add_child(_bar_spirit["root"])
+
+	# #level：LV + 数字图（数字用素材库的 nums/*.svg）
+	var level_row := HBoxContainer.new()
+	level_row.name = "Level"
+	level_row.add_theme_constant_override("separation", 2)
+	level_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	level_row.custom_minimum_size = Vector2(0, 30)
+
+	var lv_tag := Label.new()
+	lv_tag.text = "LV"
+	lv_tag.add_theme_font_size_override("font_size", 13)
+	lv_tag.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.8))
+	lv_tag.add_theme_constant_override("outline_size", 3)
+	lv_tag.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
+	level_row.add_child(lv_tag)
+
+	_digits_row = HBoxContainer.new()
+	_digits_row.name = "Digits"
+	_digits_row.add_theme_constant_override("separation", 1)
+	_digits_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	level_row.add_child(_digits_row)
+
+	bars.add_child(level_row)
+
+	# 红名徽标（§12）：保留，但不是卡片，是一行小字，压在条下面
+	_red_label = _make_label(14, COLOR_RED_NAME)
 	_red_label.name = "RedName"
 	_red_label.visible = false
-	box.add_child(_hp_label)
-	box.add_child(_level_label)
-	box.add_child(_spirit_label)
-	box.add_child(_red_label)
+	bars.add_child(_red_label)
 
 	_death_label = _make_label(30, COLOR_BAD)
 	_death_label.name = "DeathLabel"
@@ -149,39 +232,193 @@ func _make_label(size: int, color: Color) -> Label:
 	return label
 
 
-func _make_panel_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.04, 0.06, 0.09, 0.62)
-	style.border_color = Color(0.62, 0.78, 0.95, 0.35)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
-	style.content_margin_left = 14.0
-	style.content_margin_right = 14.0
-	style.content_margin_top = 8.0
-	style.content_margin_bottom = 8.0
-	return style
+## 造一条状态条（对齐 HTML 的 .bar）：
+##   外层：固定宽、11 高、圆角 6、深底 + 1px 亮边 + 内阴影
+##   内层：按比例填充，中间调纯色 + 左暗右亮的水平渐变覆盖（仿 HTML 90deg 渐变），
+##         带 8px 的同色外发光
+## 返回 {root, fill}，fill 是 Panel，改它的 size.x 即改比例（渐变覆盖层用锚点跟随）。
+func _make_bar(bar_name: String, width: float, from_color: Color, to_color: Color) -> Dictionary:
+	var track := Panel.new()
+	track.name = bar_name
+	track.custom_minimum_size = Vector2(width, 11.0)
+	track.size = Vector2(width, 11.0)
+	# 放进 VBox 后不要被父容器拉宽：保持自己的 210/192/174/156 参差宽度
+	track.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var track_style := StyleBoxFlat.new()
+	track_style.bg_color = Color(0, 0, 0, 0.30)
+	track_style.border_color = Color(1, 1, 1, 0.32)
+	track_style.set_border_width_all(1)
+	track_style.set_corner_radius_all(6)
+	track_style.shadow_color = Color(0, 0, 0, 0.28)
+	track_style.shadow_size = 2
+	track_style.shadow_offset = Vector2(0, 1)
+	track.add_theme_stylebox_override("panel", track_style)
+
+	# 填充条：中间调纯色打底（渐变靠上面的覆盖层）
+	var fill := Panel.new()
+	fill.name = "Fill"
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fill.position = Vector2(0, 0)
+	fill.size = Vector2(width, 11.0)
+
+	var fill_style := StyleBoxFlat.new()
+	fill_style.bg_color = from_color.lerp(to_color, 0.5)
+	fill_style.set_corner_radius_all(5)
+	fill_style.shadow_color = Color(from_color.r, from_color.g, from_color.b, 0.45)
+	fill_style.shadow_size = 8
+	fill.add_theme_stylebox_override("panel", fill_style)
+
+	# 水平渐变覆盖层：左透明 → 右 34% 白，模拟 HTML 的 `linear-gradient(90deg, #7fae6c, #c8e6b0)` 那种左暗右亮。
+	# 锚定到 fill 全矩形（内缩 2/2/1/1），fill 宽度变化（tween）时自动跟随。
+	var grad := Gradient.new()
+	grad.colors = PackedColorArray([Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.34)])
+	var grad_tex := GradientTexture2D.new()
+	grad_tex.gradient = grad
+	grad_tex.width = 64
+	grad_tex.height = 8
+	grad_tex.fill_from = Vector2(0, 0)
+	grad_tex.fill_to = Vector2(1, 0)
+
+	var shine := TextureRect.new()
+	shine.name = "Shine"
+	shine.texture = grad_tex
+	shine.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shine.stretch_mode = TextureRect.STRETCH_SCALE
+	shine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shine.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shine.offset_left = 2.0
+	shine.offset_right = -2.0
+	shine.offset_top = 1.0
+	shine.offset_bottom = -1.0
+	fill.add_child(shine)
+
+	track.add_child(fill)
+	return {"root": track, "fill": fill, "width": width}
 
 
-## 生命 / 灵力 / 等级 / 台账 + 濒死与旁观倒计时。world_base 每 0.1 秒刷一次。
+## 设置某条状态条的比例（0..1），并做一次宽度过渡。
+func _set_bar_ratio(bar: Dictionary, ratio: float) -> void:
+	if bar.is_empty():
+		return
+	var fill: Panel = bar.get("fill", null)
+	if fill == null:
+		return
+	var w: float = float(bar.get("width", 100.0))
+	var target := clampf(ratio, 0.0, 1.0) * w
+	if is_equal_approx(fill.size.x, target):
+		return
+	# 用一个短 tween 让变化不突兀（HTML 里是 .22s 的 width 过渡）
+	if fill.has_meta("tween"):
+		var old: Tween = fill.get_meta("tween")
+		if old != null and old.is_valid():
+			old.kill()
+	var tw := create_tween()
+	tw.tween_property(fill, "size", Vector2(target, 11.0),
+		float(_bar_transition_sec()))
+	fill.set_meta("tween", tw)
+
+
+## 状态条过渡时长（脚本内可调；避免每帧 new 常量）。
+var BAR_TRANSITION := 0.22
+func _bar_transition_sec() -> float:
+	return BAR_TRANSITION
+
+
+## 加载 HUD 图标（buttons/hud 下），带缓存。
+func _load_hud_icon(rel_path: String) -> Texture2D:
+	if _hud_icon_cache.has(rel_path):
+		return _hud_icon_cache[rel_path]
+	var path := HUD_ICON_DIR + rel_path + ".svg"
+	var tex: Texture2D = null
+	if ResourceLoader.exists(path):
+		tex = load(path) as Texture2D
+	_hud_icon_cache[rel_path] = tex
+	return tex
+
+
+## 加载数字图标（nums/0..9.svg），带缓存。
+func _load_num_icon(digit: String) -> Texture2D:
+	if _num_cache.has(digit):
+		return _num_cache[digit]
+	var path := NUM_DIR + digit + ".svg"
+	var tex: Texture2D = null
+	if ResourceLoader.exists(path):
+		tex = load(path) as Texture2D
+	_num_cache[digit] = tex
+	return tex
+
+
+## 把等级数字重建成一排图标（HTML 里 #level 的做法）。
+func _set_level_digits(level: int) -> void:
+	if _digits_row == null:
+		return
+	# 等级没变就别重建（这个函数每 0.1 秒会被调用一次）
+	if _digits_row.has_meta("level") and int(_digits_row.get_meta("level")) == level:
+		return
+	_digits_row.set_meta("level", level)
+	# 先 remove_child 再 queue_free：queue_free 要到帧末才生效，
+	# 只调它的话这一帧里新数字会和旧数字并排叠出来（会看到 "31" 这种）。
+	for child in _digits_row.get_children():
+		_digits_row.remove_child(child)
+		child.queue_free()
+	for ch in str(level):
+		var tex := _load_num_icon(ch)
+		if tex == null:
+			# 素材缺失就退化成文字，不让数字整体消失
+			var lbl := Label.new()
+			lbl.text = ch
+			lbl.add_theme_font_size_override("font_size", 22)
+			lbl.add_theme_color_override("font_color", Color(0.984, 0.953, 0.608))
+			_digits_row.add_child(lbl)
+			continue
+		var img := TextureRect.new()
+		img.texture = tex
+		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		img.custom_minimum_size = Vector2(18.0, 27.0)
+		img.size = Vector2(18.0, 27.0)
+		img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_digits_row.add_child(img)
+
+
+## 刷新左上角状态栏（v1.5：四条进度条 + 等级数字，不再是文字卡片）。
+## world_base 每 0.1 秒喂一次，所以内部要尽量轻：数字没变就不重建。
+##
+## 参数：体力 / 技能蓝 / 血量（各带上限）、灵力（等级内的升级进度）、等级。
+## 注意：服务端 state 目前只权威下发 hp / spirit / level，
+## 体力与技能蓝暂时按 hp 的比例给个占位值，等协议补字段再接。
 func set_life(
 	hp: float, hp_max: float, spirit: float, level: int,
 	kills: int, deaths: int, dying_remaining: float, spectator_remaining: float,
+	stamina: float = -1.0, stamina_max: float = -1.0,
+	mana: float = -1.0, mana_max: float = -1.0,
 ) -> void:
-	if _hp_label == null:
+	if _life_panel == null:
 		return
-	if _life_panel != null:
-		_life_panel.visible = true
-	var hp_now := int(ceil(maxf(hp, 0.0)))
-	var hp_cap := int(ceil(maxf(hp_max, 1.0)))
-	_hp_label.text = "生命 %d / %d" % [hp_now, hp_cap]
-	_level_label.text = "等级 %d   击杀 %d   死亡 %d" % [level, kills, deaths]
-	_spirit_label.text = "灵力 %d" % int(floor(maxf(spirit, 0.0)))
-	if hp_now <= hp_cap * 0.3:
-		_hp_label.add_theme_color_override("font_color", COLOR_BAD)
-	elif hp_now <= hp_cap * 0.6:
-		_hp_label.add_theme_color_override("font_color", COLOR_WARN)
+	_life_panel.visible = true
+
+	var hp_cap := maxf(hp_max, 1.0)
+	_set_bar_ratio(_bar_hp, hp / hp_cap)
+
+	# 体力 / 技能蓝：没数据就先给个稳定的占位（不跟着血条乱跳）
+	if stamina_max > 0.0:
+		_set_bar_ratio(_bar_stamina, stamina / stamina_max)
 	else:
-		_hp_label.add_theme_color_override("font_color", COLOR_NORMAL)
+		_set_bar_ratio(_bar_stamina, 0.64)
+	if mana_max > 0.0:
+		_set_bar_ratio(_bar_mana, mana / mana_max)
+	else:
+		_set_bar_ratio(_bar_mana, 0.41)
+
+	# 灵力条表示「本级升到下一级的进度」。
+	# 等级规则：level N -> N+1 需 N+1 点；这里拿不到余量，就用 level 自身做个近似显示，
+	# 等协议补 `spirit_rest` / `spirit_need` 再换成真值。
+	var need := float(maxi(level + 1, 1))
+	_set_bar_ratio(_bar_spirit, clampf(fmod(maxf(spirit, 0.0), need) / need, 0.0, 1.0))
+
+	_set_level_digits(level)
 
 	if dying_remaining > 0.0:
 		_death_label.visible = true

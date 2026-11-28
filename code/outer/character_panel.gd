@@ -52,6 +52,11 @@ signal panel_visibility_changed(visible_now: bool)
 var _current_page := ""
 ## 当前高亮的按钮（与页面无关，是「点哪个亮哪个」）。
 var _current_slot := ""
+## 上一次关闭时停留的页面：重新打开要回到这里。
+## 本期启动还没打开过时保持 ""，入选时回落到 DEFAULT_PAGE。
+var _last_page := ""
+## 首次打开且没有历史时落到哪一页。
+const DEFAULT_PAGE := "chat"
 
 ## 各能力的当前等级（1..N）。
 var _skills := {"fire": 2.0, "water": 1.0, "wood": 3.0, "metal": 1.0, "earth": 2.0}
@@ -111,8 +116,11 @@ var _star_buttons: Array = []
 
 
 func _ready() -> void:
-	layer = 10
+	# 与 HUD 同层（1），不要往上叠——否则会盖住左上角的角色状态条。
+	layer = 1
 	_build_ui()
+	# 建完立刻藏好：不留任何一帧给按钮区 / 页面区露面的机会。
+	_root.visible = false
 	set_open(false)
 
 
@@ -124,12 +132,25 @@ func toggle_open() -> void:
 
 
 func set_open(value: bool) -> void:
-	if _open == value:
+	# 幂等保护只针对「已经是这个状态且视觉也对了」；进场那一次必须真的把可见性压下去，
+	# 否则第一帧会闪出按钮区（_open 初值是 false，会误判成“已经是关的”）。
+	if _open == value and _root != null and _root.visible == value:
 		return
 	_open = value
 	_root.visible = _open
-	if not _open:
-		_close_all_pages()
+	if _open:
+		# 打开时回到上次停留的页面；没开过就落到默认页（聊天）
+		var page := _last_page if _last_page != "" else DEFAULT_PAGE
+		_highlight_only(page)
+		_current_slot = page
+		_open_page(page)
+	else:
+		# 关闭时记住当前页，但别把页面本身藏掉（下次还要回到它）
+		if _current_page != "":
+			_last_page = _current_page
+		_current_page = ""
+		_hide_all_pages()
+		_highlight_only("")
 	emit_signal("panel_visibility_changed", _open)
 
 
@@ -685,16 +706,19 @@ func _make_info_row(label_text: String, value_text: String, switch: bool) -> Con
 # ================================================================ 交互
 
 func _on_slot_pressed(page_key: String) -> void:
-	# 「退出」没有页面：只高亮它自己
+	# 「退出」没有页面：只高亮它自己，页面全藏（但记住上次页面）
 	if page_key == "exit":
+		_hide_all_pages()
+		_current_page = ""
 		_highlight_only("exit")
-		_close_all_pages()
 		_current_slot = "exit"
 		return
 
-	# 再点同一个按钮 = 收起
+	# 再点同一个按钮 = 收起（页面记住，下次打开还回到这里）
 	if _current_slot == page_key and _current_page == page_key:
-		_close_all_pages()
+		_last_page = page_key
+		_current_page = ""
+		_hide_all_pages()
 		_current_slot = ""
 		_highlight_only("")
 		return
@@ -713,22 +737,21 @@ func _highlight_only(page_key: String) -> void:
 
 func _open_page(page_key: String) -> void:
 	_current_page = page_key
+	_last_page = page_key          # 记住它：下次打开要回到这一页
 	for key in _page_nodes:
 		var node: Control = _page_nodes[key]
 		node.visible = (key == page_key)
 	# 打开时刷新内容（列表 / 技能要读最新数据）
 	if page_key == "skill":
 		_refresh_skill_page()
-	elif page_key == "map":
-		pass
 	elif page_key == "chat":
 		_refresh_chat_page()
 	elif _lists.has(page_key):
 		_refresh_list_page(page_key)
 
 
-func _close_all_pages() -> void:
-	_current_page = ""
+## 只隐藏页面，**不清 _last_page**：关面板时用，下次打开还要回到原页。
+func _hide_all_pages() -> void:
 	for key in _page_nodes:
 		var node: Control = _page_nodes[key]
 		node.visible = false
