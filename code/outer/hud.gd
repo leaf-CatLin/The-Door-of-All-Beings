@@ -52,10 +52,11 @@ var _wipe_material: ShaderMaterial
 var _hint_text := ""
 var _hint_shown := false
 
-## 常驻状态栏：严格复刻 HTML #status（v1.7：恢复头像 + 原尺寸四条 + LV 数字）。
-## **不再随 E 面板隐藏**——HTML 里 #status 一直常驻左上角，面板开关不影响它。
+## 常驻状态栏：严格复刻 HTML #status（v1.8：面板关时左上角显示「去头像」精简进度条；
+## 面板开时整个左上角隐藏，改由卡片内的完整 #status 接管）。
 var _life_root: Control
-var _life_panel: Control          ## 整个 #status 横排容器（头像 + 条列）
+var _life_panel: Control          ## 整个 #status 横排容器（v1.8：不含头像，即「去头像」精简条）
+var _ui_open := false             ## E 面板是否打开（打开时左上角状态条让位给卡片内状态条）
 var _bar_stamina: Dictionary      ## {root, fill} —— 体力
 var _bar_mana: Dictionary         ## 技能蓝
 var _bar_hp: Dictionary           ## 血量
@@ -77,6 +78,15 @@ const NUM_DIR := "res://assets/icons/nums/"
 const HUD_ICON_DIR := "res://assets/icons/buttons/hud/"
 static var _num_cache: Dictionary = {}
 static var _hud_icon_cache: Dictionary = {}
+
+## 卡片内完整状态条（头像 + 四条 + LV）：由 world_base 装配面板后调用
+## attach_card_status() 注入。数据与左上精简条同源（set_life 一起刷）。
+var _card_stamina: Dictionary = {}
+var _card_mana: Dictionary = {}
+var _card_hp: Dictionary = {}
+var _card_spirit: Dictionary = {}
+var _card_digits: HBoxContainer
+var _last_life: Dictionary = {}    ## 最近一次 set_life 参数缓存，attach_card_status 时重放，保证两处条瞬间同源
 
 
 func _ready() -> void:
@@ -109,7 +119,9 @@ func _build_life_ui() -> void:
 	_life_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_life_root)
 
-	# #status：左上 (22, 20)，横排 = 头像 + 条列
+	# #status：左上 (22, 20)，横排 = 条列（v1.8：**不含头像** → 面板关闭时左上角
+	# 显示的就是「HTML #status 去掉头像」的样子，条列直接从 x=22 开始；
+	# 头像只出现在 E 面板卡片内的完整状态条里，见 attach_card_status()）
 	var status := HBoxContainer.new()
 	status.name = "Status"
 	status.position = Vector2(22.0, 20.0)
@@ -118,38 +130,6 @@ func _build_life_ui() -> void:
 	status.visible = false          # 等第一次 set_life 再露面
 	_life_panel = status
 	_life_root.add_child(status)
-
-	# #avatar：74×74 圆、淡黄径向渐变（Godot 用近似：淡黄底 + ren 图标 62% 叠中间）
-	var avatar := Panel.new()
-	avatar.name = "Avatar"
-	avatar.custom_minimum_size = Vector2(74, 74)
-	# HTML #status 是 align-items:flex-start：头像不被条列高度拉伸，保持正 74×74
-	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var av_style := StyleBoxFlat.new()
-	av_style.bg_color = Color(0.984, 0.953, 0.608, 1.0)   # #fbf39b（径向渐变中心色）
-	av_style.border_color = Color(1, 1, 1, 0.72)
-	av_style.set_border_width_all(2)
-	av_style.set_corner_radius_all(9999)
-	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)   # 外环 leaf
-	av_style.shadow_size = 3
-	av_style.shadow_offset = Vector2(0, 0)
-	avatar.add_theme_stylebox_override("panel", av_style)
-	status.add_child(avatar)
-	var ren_tex := _load_hud_icon("counter/ren")
-	if ren_tex != null:
-		var ren_img := TextureRect.new()
-		ren_img.texture = ren_tex
-		ren_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		ren_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ren_img.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		ren_img.offset_left = 14.0
-		ren_img.offset_right = -14.0
-		ren_img.offset_top = 14.0
-		ren_img.offset_bottom = -14.0
-		ren_img.modulate = Color(1, 1, 1, 0.82)
-		ren_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		avatar.add_child(ren_img)
 
 	# #bars：左侧一列（体力 / 技能蓝 / 血量 / 灵力），HTML 原宽 210/192/174/156
 	var bars := VBoxContainer.new()
@@ -439,6 +419,36 @@ func _set_level_digits(level: int) -> void:
 		_digits_row.add_child(img)
 
 
+## v1.8：卡片内等级数字刷新（与左上精简条同源，镜像 _set_level_digits）。
+func _set_card_level(level: int) -> void:
+	if _card_digits == null:
+		return
+	if _card_digits.has_meta("level") and int(_card_digits.get_meta("level")) == level:
+		return
+	_card_digits.set_meta("level", level)
+	for child in _card_digits.get_children():
+		_card_digits.remove_child(child)
+		child.queue_free()
+	for ch in str(level):
+		var tex := _load_num_icon(ch)
+		if tex == null:
+			var lbl := Label.new()
+			lbl.text = ch
+			lbl.add_theme_font_size_override("font_size", 16)
+			lbl.add_theme_color_override("font_color", Color(0.984, 0.953, 0.608))
+			_card_digits.add_child(lbl)
+			continue
+		var img := TextureRect.new()
+		img.texture = tex
+		img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		img.custom_minimum_size = Vector2(18.0, 27.0)
+		img.size = Vector2(18.0, 27.0)
+		img.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_card_digits.add_child(img)
+
+
 ## 刷新左上角状态栏（v1.5：四条进度条 + 等级数字，不再是文字卡片）。
 ## world_base 每 0.1 秒喂一次，所以内部要尽量轻：数字没变就不重建。
 ##
@@ -454,8 +464,16 @@ func set_life(
 ) -> void:
 	if _life_panel == null:
 		return
-	# v1.7：左上角状态栏**常驻显示**（严格按 HTML），不再随 E 面板隐藏。
-	_life_panel.visible = true
+	_last_life = {
+		"hp": hp, "hp_max": hp_max, "spirit": spirit, "level": level,
+		"kills": kills, "deaths": deaths,
+		"dying_remaining": dying_remaining, "spectator_remaining": spectator_remaining,
+		"stamina": stamina, "stamina_max": stamina_max,
+		"mana": mana, "mana_max": mana_max,
+	}
+	# v1.8：左上角精简进度条——面板关时显示；面板开时隐藏（由卡片内状态条接管）。
+	# 这里只保证「面板关时可见」，开/关切换由 set_panel_open 统一控制。
+	_life_panel.visible = not _ui_open
 
 	# F3 调试面板的原始数值（生命 123/150、灵力、等级、击杀/死亡）
 	if _life_label != null:
@@ -488,6 +506,17 @@ func set_life(
 	_set_bar_ratio(_bar_spirit, clampf(fmod(maxf(spirit, 0.0), need) / need, 0.0, 1.0))
 
 	_set_level_digits(level)
+	# v1.8：卡片内状态条与左上精简条同源刷新
+	if _card_hp != {}:
+		_set_bar_ratio(_card_hp, hp / hp_cap)
+	if stamina_max > 0.0 and _card_stamina != {}:
+		_set_bar_ratio(_card_stamina, stamina / stamina_max)
+	if mana_max > 0.0 and _card_mana != {}:
+		_set_bar_ratio(_card_mana, mana / mana_max)
+	if _card_spirit != {}:
+		_set_bar_ratio(_card_spirit, clampf(fmod(maxf(spirit, 0.0), need) / need, 0.0, 1.0))
+	if _card_digits != null:
+		_set_card_level(level)
 
 	if dying_remaining > 0.0:
 		_death_label.visible = true
@@ -501,11 +530,115 @@ func set_life(
 		_death_label.visible = false
 
 
-## 状态栏显隐（历史接口：v1.6 时 E 面板要隐藏左上角；v1.7 严格按 HTML 常驻，
-## 调用方不再传 false。保留此方法只为外部兼容——传入 false 也不再真正隐藏）。
+## v1.8：E 面板开合时切换左上角状态条的"精简 / 全隐藏"。
+## 面板关 → 左上角显示去头像进度条；面板开 → 左上角隐藏，卡片内完整状态条接管。
+func set_panel_open(open_now: bool) -> void:
+	_ui_open = open_now
+	if _life_panel != null:
+		_life_panel.visible = not open_now
+
+
+## v1.8：把卡片内完整状态条挂到面板内容根上（world_base 装配好面板后调用一次）。
+## 左上角精简条（四条 + LV）与卡片内完整条（头像 + 四条 + LV）共用 set_life 的数据源，
+## 避免两处数值不同步。
+func attach_card_status(host: Control) -> void:
+	if host == null or _life_panel == null:
+		return
+	# 复用左上角状态条的构建骨架：头像显示 + 四条 + LV，挂到卡片根上
+	var status := HBoxContainer.new()
+	status.name = "CardStatus"
+	status.position = Vector2(22.0, 20.0)
+	status.add_theme_constant_override("separation", 12)
+	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	host.add_child(status)
+
+	# 头像：完整版里显示
+	var avatar := Panel.new()
+	avatar.name = "Avatar"
+	avatar.custom_minimum_size = Vector2(74, 74)
+	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var av_style := StyleBoxFlat.new()
+	av_style.bg_color = Color(0.984, 0.953, 0.608, 1.0)
+	av_style.border_color = Color(1, 1, 1, 0.72)
+	av_style.set_border_width_all(2)
+	av_style.set_corner_radius_all(9999)
+	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)
+	av_style.shadow_size = 3
+	avatar.add_theme_stylebox_override("panel", av_style)
+	status.add_child(avatar)
+	var ren_tex := _load_hud_icon("counter/ren")
+	if ren_tex != null:
+		var ren_img := TextureRect.new()
+		ren_img.texture = ren_tex
+		ren_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ren_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ren_img.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		ren_img.offset_left = 14.0
+		ren_img.offset_right = -14.0
+		ren_img.offset_top = 14.0
+		ren_img.offset_bottom = -14.0
+		ren_img.modulate = Color(1, 1, 1, 0.82)
+		ren_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		avatar.add_child(ren_img)
+
+	var bars := VBoxContainer.new()
+	bars.add_theme_constant_override("separation", 6)
+	bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bars_pad := MarginContainer.new()
+	bars_pad.add_theme_constant_override("margin_top", 6)
+	bars_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bars_pad.add_child(bars)
+	status.add_child(bars_pad)
+
+	_card_stamina = _make_bar("Stamina", 210.0, Color(0.498, 0.682, 0.424),
+		Color(0.784, 0.902, 0.690))
+	bars.add_child(_card_stamina["root"])
+	_card_mana = _make_bar("Mana", 192.0, Color(0.310, 0.573, 0.784),
+		Color(0.624, 0.816, 0.933))
+	bars.add_child(_card_mana["root"])
+	_card_hp = _make_bar("Hp", 174.0, Color(0.851, 0.329, 0.235),
+		Color(1.0, 0.604, 0.478))
+	bars.add_child(_card_hp["root"])
+	_card_spirit = _make_bar("Spirit", 156.0, Color(0.875, 0.663, 0.235),
+		Color(0.984, 0.953, 0.608))
+	bars.add_child(_card_spirit["root"])
+
+	var level_row := HBoxContainer.new()
+	level_row.add_theme_constant_override("separation", 2)
+	level_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	level_row.custom_minimum_size = Vector2(0, 30)
+	var lv_tag := Label.new()
+	lv_tag.text = "LV"
+	lv_tag.add_theme_font_size_override("font_size", 13)
+	lv_tag.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.8))
+	lv_tag.add_theme_constant_override("outline_size", 3)
+	lv_tag.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
+	level_row.add_child(lv_tag)
+	_card_digits = HBoxContainer.new()
+	_card_digits.add_theme_constant_override("separation", 1)
+	_card_digits.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	level_row.add_child(_card_digits)
+	bars.add_child(level_row)
+
+	# v1.8：重放最近一次 set_life——挂载时卡片条立即与左上精简条同源，
+	# 不必等下一个 0.1s 数据 tick（离线默认值也在这里被还原）。
+	if not _last_life.is_empty():
+		set_life(
+			float(_last_life.get("hp", 0.0)), float(_last_life.get("hp_max", 100.0)),
+			float(_last_life.get("spirit", 0.0)), int(_last_life.get("level", 1)),
+			int(_last_life.get("kills", 0)), int(_last_life.get("deaths", 0)),
+			float(_last_life.get("dying_remaining", 0.0)), float(_last_life.get("spectator_remaining", 0.0)),
+			float(_last_life.get("stamina", -1.0)), float(_last_life.get("stamina_max", -1.0)),
+			float(_last_life.get("mana", -1.0)), float(_last_life.get("mana_max", -1.0)),
+		)
+
+
+## 状态栏显隐（历史接口：v1.6 时 E 面板要隐藏左上角；v1.8 由 set_panel_open 统一控制，
+## 面板关时左上精简条可见、面板开时隐藏。保留此方法只为外部兼容）。
 func set_status_visible(value: bool) -> void:
 	if _life_panel != null:
-		_life_panel.visible = true
+		_life_panel.visible = (not _ui_open) and value
 
 
 ## 首帧显示 HTML 原型的默认角色信息（离线也能看到；等服务器数据来了再覆盖）。
@@ -586,7 +719,8 @@ func set_red(value: bool) -> void:
 	_red_label.visible = value
 	_red_label.text = "红名 · 可被无限制攻击"
 	if value and _life_panel != null:
-		_life_panel.visible = true
+		# v1.8：尊重面板开合——面板开时左上精简条隐藏（卡片内完整条接管）
+		_life_panel.visible = not _ui_open
 
 
 ## 弹一条战斗短提示（命中 / 未命中 / 复活）。good=false 用告警色，其余用正常色。

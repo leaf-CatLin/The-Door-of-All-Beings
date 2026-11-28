@@ -108,6 +108,7 @@ var _chat: Array = [
 
 # ---------------------------------------------------------------- 节点
 var _root: Control            ## 整块面板的根（随之缩放）
+var _card_bg: ColorRect       ## v1.8 全屏灰卡底（rgb(200,200,200) @ 70%），E 面板的"卡片"
 var _slot_bar: Control        ## 右侧 + 左下按钮区
 var _page_root: Control       ## 页面容器
 var _page_nodes := {}         ## key -> Control
@@ -168,6 +169,12 @@ func is_open() -> bool:
 	return _open
 
 
+## v1.8：返回卡片内容根（_root）。HUD 会在这里挂「卡片内完整状态条」
+##（头像 + 四条 + LV）。HTML #status 在面板打开时由卡片接管显示。
+func get_card_content_root() -> Control:
+	return _root
+
+
 ## 更新灵力等级（决定技能页的雷达上限）。
 func set_spirit_level(level: int) -> void:
 	if _spirit_level == level:
@@ -210,8 +217,16 @@ func _build_ui() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	# v1.7：**没有卡片底板**（严格按 HTML）。直接铺页面与按钮，
-	# 内容透过半透明控件直接看到背后的 3D 场景。
+	# v1.8：**灰卡片**（用户指定：rgb(200,200,200) 70% 不透明）。
+	# 全屏铺在内容底下：E 弹出时整个画面罩一层半透灰，HTML 内容画在灰卡上。
+	# mouse_filter=STOP：灰卡期间场景点击被挡住（也不会误触按钮区外）。
+	_card_bg = ColorRect.new()
+	_card_bg.name = "CardBg"
+	_card_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_card_bg.color = Color(200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 0.70)
+	_card_bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_card_bg)
+
 	_build_pages()
 	_build_slot_bar()
 	_build_composer()

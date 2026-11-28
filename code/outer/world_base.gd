@@ -95,8 +95,9 @@ func _refresh_life_hud() -> void:
 	)
 	if _hud.has_method("set_red"):
 		_hud.call("set_red", bool(st.get("red", false)))
-	# v1.7：角色信息只在 HUD 左上角 #status 一处显示（严格按 HTML），
-	# 面板不做状态卡，也不再喂同一份数据过去。online 计数喂给右上角 #online。
+	# v1.8：面板卡片内的完整状态条由 HUD 构建并挂在面板 _root 下（attach_card_status），
+	# 数据与本 HUD 左上精简条同源——上面的 set_life 会同步刷新两者，无需再喂面板。
+	# online 计数喂给右上角 #online。
 	if _hud.has_method("set_online"):
 		_hud.call("set_online", int(st.get("online", 0)))
 
@@ -230,13 +231,23 @@ func _setup_character_panel() -> void:
 	_panel = scene.instantiate()
 	_panel.name = "CharacterPanel"
 	_hud.add_child(_panel)
+	# v1.8：把卡片内容根交给 HUD——HUD 把「完整 #status(头像+四条+LV)」挂进卡片，
+	# 面板打开时左上角精简条隐藏、由卡片内完整条接管。
+	if _hud.has_method("attach_card_status") and _panel.has_method("get_card_content_root"):
+		var content: Control = _panel.call("get_card_content_root")
+		_hud.call("attach_card_status", content)
 	if _panel.has_signal("panel_visibility_changed"):
-		_panel.connect("panel_visibility_changed", _on_panel_visibility_changed)
+		_panel.connect("panel_visibility_changed", _on_panel_visibility_changed, CONNECT_DEFERRED)
+	# 初始同步一次（面板默认关闭，但要确保 HUD 左上角精简条处于可见状态）
+	_on_panel_visibility_changed(false)
 
 
 ## 面板开合：展开时释放鼠标（要能点按钮），收起时恢复捕获（回到第一人称）。
-## v1.7：**不再隐藏左上角 #status**——HTML 里角色信息常驻，与面板互不影响。
+## v1.8：顺带把开合状态同步给 HUD——面板开 → 左上角精简条隐藏，卡片内完整条接管；
+## 面板关 → 左上角精简条（去头像）恢复显示。
 func _on_panel_visibility_changed(open_now: bool) -> void:
+	if _hud != null and _hud.has_method("set_panel_open"):
+		_hud.call("set_panel_open", open_now)
 	if _touch != null:
 		return
 	Input.mouse_mode = (Input.MOUSE_MODE_VISIBLE if open_now
