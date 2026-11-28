@@ -150,6 +150,101 @@ class ReplayGuard:
 
 
 # ---------------------------------------------------------------------------
+# 单 IP 频率限制
+# ---------------------------------------------------------------------------
+
+class RateLimiter:
+    """单 IP 令牌桶限流：一个 IP 每秒最多发 ``hz`` 个报文，超了就丢。
+
+    为什么用**令牌桶**而不是严格滑动窗口：令牌桶允许短促突发
+    （TCP 粘包把好几帧攒到一块送达、客户端卡顿后追帧），但**持续**
+    吞吐被压在 ``hz`` 以下。既能容忍正常抖动，又能挡住洪泛脚本。
+
+    设计要点：
+
+    * **作用域 = IP**（``session.ip``），跨连接共享：同一个 IP 开十条连接
+      也一起累计，否则限流形同虚设。
+    * 桶容量 = ``burst``（默认 = ``hz``，即 1 秒的量）；按 ``hz``/秒 回填。
+    * ``hz <= 0`` 视为关闭限流（调用方判空跳过），留个应急开关。
+    * 用 ``time.monotonic()``：只关心间隔，不受系统改时间影响。
+    * 内存治理：``prune()`` 清掉长时间没流量的 IP，防 dict 无限增长。
+    """
+
+    def __init__(self, hz: int, burst: int | None = None) -> None:
+        self.hz = max(0, int(hz))
+        # 桶容量至少 1：hz 再小也得能过偶尔一帧
+        self.capacity = max(1, int(burst if burst is not None else self.hz))
+        self.refill = float(self.hz)
+        # ip -> [tokens, last_ts, last_notice_ts]；第三个槽位惰性创建
+        self._buckets: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+        self._last_prune = time.monotonic()
+
+    @property
+    def enabled(self) -> bool:
+        return self.hz > 0
+
+    def allow(self, ip: str, now: float | None = None) -> bool:
+        """该 IP 这一次报文是否放行；超频返回 False（调用方丢弃）。"""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            self._maybe_prune_locked(now)
+            bucket = self._buckets.get(ip)
+            if bucket is None:
+                bucket = [float(self.capacity), now, 0.0]
+                self._buckets[ip] = bucket
+            tokens, last = bucket[0], bucket[1]
+            tokens = min(float(self.capacity), tokens + (now - last) * self.refill)
+            if tokens >= 1.0:
+                bucket[0] = tokens - 1.0
+                bucket[1] = now
+                return True
+            bucket[0] = tokens
+            bucket[1] = now
+            return False
+
+    def _maybe_prune_locked(self, now: float, interval: float = 30.0) -> None:
+        """限流时顺带清理：每 ``interval`` 秒最多跑一次，删掉 ``idle`` 秒没流量的 IP。
+
+        放在 ``allow`` 的热路径里但几乎不花时间：多数时候只比一次时间戳就返回。
+        """
+        if now - self._last_prune < interval:
+            return
+        self._last_prune = now
+        stale = [ip for ip, b in self._buckets.items() if now - b[1] > 60.0]
+        for ip in stale:
+            del self._buckets[ip]
+
+    def notice_due(self, ip: str, now: float | None = None, interval: float = 1.0) -> bool:
+        """超频时是否该给客户端回一条提示。
+
+        每 IP 每 ``interval`` 秒最多一条：洪泛时不做响应放大
+        （收 1 万条只回 1 条，不然限流反被拿来当反射放大器）。
+        """
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            bucket = self._buckets.get(ip)
+            if bucket is None:
+                return False
+            if now - bucket[2] >= interval:
+                bucket[2] = now
+                return True
+            return False
+
+    def prune(self, now: float | None = None, idle: float = 60.0) -> None:
+        """清掉 ``idle`` 秒没流量的 IP（桶已回满，删了无损）。"""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            stale = [ip for ip, b in self._buckets.items() if now - b[1] > idle]
+            for ip in stale:
+                del self._buckets[ip]
+
+    def tracked(self) -> int:
+        with self._lock:
+            return len(self._buckets)
+
+
+# ---------------------------------------------------------------------------
 # 服务端
 # ---------------------------------------------------------------------------
 
@@ -168,13 +263,14 @@ class GameServer:
         self.users = users_handler
         self.hub = hub
         self.guard = ReplayGuard(window=cfg.request_time_window)
+        self.limiter = RateLimiter(hz=cfg.ip_rate_limit_hz)
 
         self._sock: socket.socket | None = None
         self._bound = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._started_at = time.time()
-        self.stats = {"packets": 0, "errors": 0, "rejected": 0}
+        self.stats = {"packets": 0, "errors": 0, "rejected": 0, "rate_limited": 0}
         self._stats_lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
@@ -319,9 +415,32 @@ class GameServer:
             if block is None:
                 break
             self._bump("packets")
+
+            # --- 单 IP 频率限制（每收到一帧就计一次，登录前后都算）---------
+            if self.limiter.enabled and not self.limiter.allow(session.ip):
+                self._on_rate_limited(session)
+                continue
+
             response = self._process(block, session)
             if response and not session.send(response):
                 break
+
+    def _on_rate_limited(self, session: Session) -> None:
+        """超频：丢弃该报文并计数；每 IP 每秒最多回一条 RATE_LIMITED，避免响应放大。
+
+        故意**不解析**被丢的报文（省 CPU，洪泛时解析才是最大的开销），
+        所以这里用 ``"-"`` 当 action，跟「连接数已满」的处理保持一致。
+        """
+        self._bump("rejected")
+        self._bump("rate_limited")
+        if self.limiter.notice_due(session.ip):
+            log.info("IP %s 超过 %d 帧/秒，开始限流丢弃", session.ip, self.limiter.hz)
+            session.send(
+                protocol.encode_fail(
+                    "-", protocol.E_RATE_LIMITED,
+                    f"Too many packets (> {self.limiter.hz}/s), slow down",
+                )
+            )
 
     def _process(self, block: bytes, session: Session) -> bytes:
         try:
@@ -405,5 +524,7 @@ class GameServer:
             "sessions_dropped": self.hub.dropped(),
             "packets": stats.get("packets", 0),
             "rejected": stats.get("rejected", 0),
+            "rate_limited": stats.get("rate_limited", 0),
+            "rate_limit_hz": self.limiter.hz,
             "online_players": game.online_count(),
         }

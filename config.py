@@ -21,6 +21,7 @@ REQUEST_TIME_WINDOW               报文时间戳容差秒数（默认 300）
 MAX_LINE_BYTES                    单行最大字节数（默认 16384）
 READ_TIMEOUT                      连接读超时秒数（默认 180）
 MAX_CONNECTIONS                   最大并发连接数（默认 256）
+IP_RATE_LIMIT_HZ                  单 IP 发送频率上限（帧/秒，默认 100；0 = 关闭限流）
 AUTOSAVE_INTERVAL                 内存数据落库间隔秒数（默认 60）
 USER_NAME_MAX_LEN                 用户名称最大长度（默认 24）
 GRACE_SECONDS                     意外断开后的宽限期秒数（默认 5）
@@ -102,6 +103,7 @@ class Config:
     max_line_bytes: int
     read_timeout: int
     max_connections: int
+    ip_rate_limit_hz: int
     autosave_interval: int
     user_name_max_len: int
     grace_seconds: int
@@ -148,6 +150,7 @@ def load_config(env_path: Path | None = None) -> Config:
         max_line_bytes=_env_int("MAX_LINE_BYTES", 16384),
         read_timeout=_env_int("READ_TIMEOUT", 180),
         max_connections=_env_int("MAX_CONNECTIONS", 256),
+        ip_rate_limit_hz=max(0, _env_int("IP_RATE_LIMIT_HZ", 100)),
         autosave_interval=_env_int("AUTOSAVE_INTERVAL", 60),
         user_name_max_len=_env_int("USER_NAME_MAX_LEN", 24),
         grace_seconds=_env_int("GRACE_SECONDS", 5),
@@ -167,6 +170,7 @@ ENV_KEYS = (
     "DEBUG",
     "DEVICE_ID_MAX_AGE", "REQUEST_TIME_WINDOW",
     "MAX_LINE_BYTES", "READ_TIMEOUT", "MAX_CONNECTIONS",
+    "IP_RATE_LIMIT_HZ",
     "AUTOSAVE_INTERVAL", "USER_NAME_MAX_LEN",
     "GRACE_SECONDS", "ASSETS_DIR", "ASSET_CHUNK_BYTES",
 )
@@ -200,6 +204,7 @@ def export_env(cfg: Config) -> list[str]:
         "MAX_LINE_BYTES": str(cfg.max_line_bytes),
         "READ_TIMEOUT": str(cfg.read_timeout),
         "MAX_CONNECTIONS": str(cfg.max_connections),
+        "IP_RATE_LIMIT_HZ": str(cfg.ip_rate_limit_hz),
         "AUTOSAVE_INTERVAL": str(cfg.autosave_interval),
         "USER_NAME_MAX_LEN": str(cfg.user_name_max_len),
         "GRACE_SECONDS": str(cfg.grace_seconds),

@@ -927,6 +927,34 @@ def run(verbose: bool = False) -> int:
         )
         t.eq(again.get("red_name"), False, "旧行的红名默认 False")
 
+        # ------------------------------------------------------------------
+        # 单 IP 频率限制（IP_RATE_LIMIT_HZ，默认 100 帧/秒）
+        # 放在**最后**：洪泛会把 127.0.0.1 的令牌桶抽干，别影响前面的用例。
+        # ------------------------------------------------------------------
+        if service.server.limiter.enabled:
+            t.case("单 IP 超过 IP_RATE_LIMIT_HZ 会被限流（RATE_LIMITED）")
+            fl = Client(host, port)
+            extra.append(fl)
+            burst = service.server.limiter.capacity + 200   # 远超桶容量
+            for _ in range(burst):
+                fl.send_raw(protocol.build_request("hello", "", "", ""))
+            limited = 0
+            answered = 0
+            for _ in range(burst):
+                resp = fl.read_frame(timeout=2.0)
+                if resp is None:
+                    break
+                answered += 1
+                if resp.code == protocol.E_RATE_LIMITED:
+                    limited += 1
+            t.check(limited > 0, f"洪泛 {burst} 帧应触发 RATE_LIMITED got={limited}")
+            # 限流只丢包不崩连接：仍能收到部分正常响应
+            t.check(answered > 0, "限流期间连接不应崩，仍有响应")
+            # 静置回填后应恢复：睡到桶重新填满
+            time.sleep(1.0 / service.server.limiter.hz * service.server.limiter.capacity + 0.2)
+            r = fl.call("hello")
+            t.check(r is not None and r.ok, "静置回填后应恢复正常响应")
+
     except Exception:  # noqa: BLE001 - 测试脚本把异常当失败，不要吃掉
         t.failed.append(("<exception>", traceback.format_exc()))
         print(traceback.format_exc())

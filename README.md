@@ -145,6 +145,7 @@ player 三围 + rev 门槛 + JOIN 带回账号名、`mark_all_offline`。
 | `READ_TIMEOUT` | 180 | 连接读超时（秒） |
 | `GRACE_SECONDS` | 5 | 已登录连接意外断开后的宽限期（秒）：期内重连接管旧会话，超时则落库并销毁 |
 | `MAX_CONNECTIONS` | 256 | 最大并发连接数 |
+| `IP_RATE_LIMIT_HZ` | 100 | 单 IP 发送频率上限（帧/秒）：超了丢弃并回 `RATE_LIMITED`，0 = 关闭限流 |
 | `AUTOSAVE_INTERVAL` | 60 | 内存落库间隔（秒） |
 | `USER_NAME_MAX_LEN` | 24 | 用户名称最大长度 |
 

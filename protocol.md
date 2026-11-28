@@ -196,6 +196,7 @@ FAIL | <action> | <code> | <message>
 | `OUT_OF_RANGE` | 攻击目标超出 `ATTACK_RANGE`（3m） | 走近再打 |
 | `NOT_FACING` | 目标不在攻击朝向锥（60°）内 | 转向目标（按自己的 `yaw` 校正） |
 | `MISS` | 射程与朝向都过，但射线没打到任何身体盒子 | 别乱挥，瞄准身体（第 9 段 `pitch` 可调俯仰） |
+| `RATE_LIMITED` | 单 IP 发送频率超过 `IP_RATE_LIMIT_HZ`（默认 100 帧/秒），本帧被丢弃 | 别疯狂发包；服务端每秒最多回一条此提示，其余静默丢弃 |
 | `INTERNAL_ERROR` | 服务端内部异常 | 稍后重试 |
 | `TOO_MANY_CONNECTIONS` | 连接数已满 | 退避重连 |
 

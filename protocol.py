@@ -126,6 +126,8 @@ E_FILE_HASH_MISMATCH = "FILE_HASH_MISMATCH"
 E_OUT_OF_RANGE = "OUT_OF_RANGE"
 E_NOT_FACING = "NOT_FACING"
 E_MISS = "MISS"
+## 单 IP 发送频率超限（限流；纯追加的错误码，老客户端会当普通 FAIL 处理）
+E_RATE_LIMITED = "RATE_LIMITED"
 
 # 错误码 -> 默认人读说明
 ERROR_MESSAGES = {
@@ -158,6 +160,7 @@ ERROR_MESSAGES = {
     E_OUT_OF_RANGE: "Target out of attack range",
     E_NOT_FACING: "Target is outside the attack facing cone",
     E_MISS: "Attack missed the body",
+    E_RATE_LIMITED: "Too many packets from this address, slow down",
 }
 
 
