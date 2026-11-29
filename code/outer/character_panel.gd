@@ -2,8 +2,9 @@ extends CanvasLayer
 ## 角色面板（按 E 展开 / 收起）—— HTML 原型的严格 Godot 移植。
 ##
 ## 设计来源：reference/ui/hud_demo.html（浏览器里的交互原型）。
-## **v1.7：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子，
-## 只是按 1280×720 设计稿等比缩放摆进游戏屏：
+## **v1.7~v1.9：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子。
+## 所有坐标都按 1280×720 设计稿铺，缩放完全交给项目级 stretch=canvas_items 统一处理
+## （HUD 与面板同坐标系，任何窗口比例下严格对齐）：
 ##   * **没有卡片底板**：页面内容直接渲染在 3D 场景上（.panel 透明无边框）；
 ##   * **槽位按钮 .slot**：68×68、圆角 17、玻璃底 rgba(255,255,255,.10)、
 ##     1px 白 28% 描边，图标 64%（≈43px）居中，hover 提亮、on 淡黄高亮；
@@ -47,9 +48,6 @@ const SKILL_NAMES := ["火", "水", "木", "金", "土"]
 
 ## 图标路径（资源母本在根 assets/，游戏内是 res://assets/...）。
 const ICON_DIR := "res://assets/icons/buttons/hud/"
-
-## 缩放：原型按 1280×720 设计，这里按当前视口等比缩放整个面板根节点。
-const DESIGN_SIZE := Vector2(1280, 720)
 
 signal panel_visibility_changed(visible_now: bool)
 
@@ -231,21 +229,9 @@ func _build_ui() -> void:
 	_build_slot_bar()
 	_build_composer()
 
-	# 视口变化时等比缩放（原型是固定 1280×720 的设计稿）
-	get_viewport().size_changed.connect(_apply_scale)
-	_apply_scale()
-
-
-func _apply_scale() -> void:
-	if _root == null:
-		return
-	var vp := get_viewport().get_visible_rect().size
-	if vp.x <= 0 or vp.y <= 0:
-		return
-	var s: float = minf(vp.x / DESIGN_SIZE.x, vp.y / DESIGN_SIZE.y)
-	_root.scale = Vector2(s, s)
-	# 以左上角为基准缩放，保持居中：把整块挪到画面中心
-	_root.position = (vp - DESIGN_SIZE * s) * 0.5
+	# v1.9：**不手动缩放**。面板与 HUD 共用项目级 stretch=canvas_items 的
+	# 1280×720 设计坐标系——引擎对全部 CanvasLayer 内容统一缩放，任何窗口比例下
+	# 面板与 HUD 严格对齐（之前的手动 _apply_scale 会在非基准窗口叠加二次缩放，错位）。
 
 
 ## v1.7：**常驻底部消息发送框** #composer（HTML 原样）：
