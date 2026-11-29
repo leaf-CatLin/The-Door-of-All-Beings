@@ -80,5 +80,59 @@ func _run() -> void:
 	var r4: Dictionary = await _tcp.request("whoami")
 	print("[D] whoami ok=", bool(r4.get("ok", false)))
 	_assert(bool(r4.get("ok", false)), "[D] 连接在修复后不再健康")
+
+	# ---------- [E] 僵尸 _connecting 自愈 / 抢占（防"没发 hello"第二种来源） ----------
+	# 在线场景（修复前）：connect_to 中途被杀 → _connecting 滞留 true → 下次 connect_to
+	# 卡在 `while _connecting` 无限自旋，从不 put_data（服务器侧零字节读超时）。
+	# 修复后：1) _process 在 socket ERROR/NONE 时兜底清滞留标志；2) 未清时 connect_to 等
+	# _CONNECT_STEAL_MSEC(1s) 超时抢占并升 _conn_gen 代次。
+	print("=== [E] 僵尸 _connecting：残留后下次建连不应自旋卡死 ===")
+	var ghost := StreamPeerTCP.new()
+	ghost.connect_to_host("10.255.255.1", 1)   # 黑洞：SYN 无回应，poll 保持 CONNECTING
+	_tcp._peer = ghost
+	_tcp._connecting = true                     # 注入"建连协程被杀"残留
+	var t2 := Time.get_ticks_msec()
+	var oke: bool = await _tcp.connect_to(HOST, PORT)
+	var elapsed3 := Time.get_ticks_msec() - t2
+	print("[E] connect_to → ", oke, " 耗时=", elapsed3, "ms；_connecting=", _tcp._connecting)
+	var r5: Dictionary = await _tcp.request("hello")
+	print("[E] hello ok=", bool(r5.get("ok", false)))
+	_assert(oke and bool(r5.get("ok", false)) and elapsed3 < 6000 and not _tcp._connecting,
+		"[E] 僵尸 _connecting 未被自愈/抢占，建连卡死或失败")
+	ghost.disconnect_from_host()
+
+	# ---------- [F] 半开连接判死 + RTT 残留清除（HUD"延迟 —"） ----------
+	# 线上现象（修复前）：服务器无 RST 消亡（防火墙吞包 / 断电）→ poll 永远 CONNECTED，
+	# request 干等超时但连接状态不变 → net_sync 永不重连；avg_rtt_ms 残留旧值（如 50ms）。
+	# 修复后：整个超时周期一个帧都没收到 → 判死撕连接 → 广播 connection_changed(false)
+	# → net_sync 走断线重连；reset_rtt() 让 HUD 显示"延迟 —（未连接）"。
+	# 模拟：本地哑服务器「accept 但从不回帧」= 连接活着但响应永远不到（半开等价）。
+	print("=== [F] 半开连接：请求超时无帧 → 判死 + RTT 清除 ===")
+	_tcp.disconnect_from_server()
+	var dummy := TCPServer.new()
+	_assert(dummy.listen(PORT + 1, HOST) == OK, "[F] 无法监听哑服务器端口")
+	var okf: bool = await _tcp.connect_to(HOST, PORT + 1)
+	_assert(okf and _tcp.is_connected_to_server(), "[F] 连不上哑服务器（测试环境异常）")
+	_tcp.timeout_sec = 1.2
+	var t3 := Time.get_ticks_msec()
+	var r6: Dictionary = await _tcp.request("hello")
+	var elapsed4 := Time.get_ticks_msec() - t3
+	_tcp.timeout_sec = 2.0
+	dummy.stop()
+	print("[F] hello code=", str(r6.get("code", "")), " 耗时=", elapsed4, "ms；判死后 avg_rtt_ms=", _tcp.avg_rtt_ms,
+		"；connected=", _tcp.is_connected_to_server(), "；_was_connected=", _tcp._was_connected)
+	_assert(str(r6.get("code", "")) == "TIMEOUT" and _tcp.avg_rtt_ms == -1.0
+		and not _tcp.is_connected_to_server() and not _tcp._was_connected,
+		"[F] 半开连接未判死 / RTT 未重置 / 未广播断线")
+
+	# ---------- [G] 判死恢复：重新建连后应完全健康 ----------
+	print("=== [G] 判死后可正常重连 ===")
+	var okg: bool = await _tcp.connect_to(HOST, PORT)
+	print("[G] reconnect → ", okg)
+	var r7: Dictionary = await _tcp.request("hello")
+	print("[G] hello ok=", bool(r7.get("ok", false)))
+	_assert(okg and bool(r7.get("ok", false)), "[G] 判死后无法重连恢复")
+	var r8: Dictionary = await _tcp.request("whoami")
+	_assert(bool(r8.get("ok", false)), "[G] 恢复后的连接不健康")
 	print("=== 全部通过，退出码 0 ===")
 	get_tree().quit(0)

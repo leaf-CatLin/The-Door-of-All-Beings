@@ -94,7 +94,19 @@ var _busy_token := 0
 ## 锁等待抢占线（毫秒）：超过说明持有者已死（或连接已断），强制续跑而不是无限自旋。
 ## 与 _release_busy 一起保证"僵尸锁"不会让同一条 TCP 会话变成零字节空转。
 const _BUSY_STEAL_MSEC := 1000
+
+## 建连等待抢占线（毫秒）：`_connecting` 与 `_busy` 一样有"协程被杀后滞留"的风险，
+## 超过该线就接管建连（配合 _conn_gen 代次，旧协程自检不符即放弃改写状态）。
+const _CONNECT_STEAL_MSEC := 1000
+
+## 是否正在建连。注意：这只是"防并发建连"的等待标志，不是所有权——
+## 持有它的协程可能在建连中被杀（场景切换 / 节点释放），所以等待必须超时抢占
+## （_CONNECT_STEAL_MSEC），`_process` 检测到 ERROR / NONE 时也会兜底清掉它；
+## 真正的归属用 _conn_gen 代次判定，避免慢协程 / 被杀协程误清新连接的连接状态。
 var _connecting := false
+## 连接代次（单调递增）：每次「真正发起新连接 / 判死 / 断开」+1。
+## 旧建连协程在任何自检点发现代次不符就只收拾自己手上的 socket，不再改写成员状态。
+var _conn_gen := 0
 var _was_connected := false
 
 var _client_version := AppInfo.FALLBACK_VERSION
@@ -116,28 +128,43 @@ func is_connected_to_server() -> bool:
 
 
 ## 建立 TCP 连接（await）。已连上直接返回 true。
+## 建连状态用 _conn_gen 代次 + _CONNECT_STEAL_MSEC 抢占防僵尸（与 _busy 同思路）：
+## 持锁协程被杀后，新调用等待 1s 即接管，不会像旧版那样在 `while _connecting` 里无限自旋
+## （表现为"重连成功但 hello 永不发送"，即线上"没发 hello"的一种来源）。
 func connect_to(host: String, port: int) -> bool:
 	if is_connected_to_server():
 		return true
+	var wait_start := Time.get_ticks_msec()
 	while _connecting:
+		if Time.get_ticks_msec() - wait_start > _CONNECT_STEAL_MSEC:
+			break
 		await get_tree().process_frame
 		if is_connected_to_server():
 			return true
-
+	# 接管建连流水：先升代次，让旧协程（若还活着）在任何自检点发现 `_conn_gen != my_gen`
+	# 就只收拾自己手上的 socket 退出，不会再碰成员状态（防两条连接互相覆盖）。
+	_conn_gen += 1
 	_connecting = true
-	_peer = StreamPeerTCP.new()
-	var err := _peer.connect_to_host(host, port)
+	var my_gen := _conn_gen
+	var peer := StreamPeerTCP.new()
+	_peer = peer
+	var err := peer.connect_to_host(host, port)
 	if err != OK:
-		_connecting = false
+		if _conn_gen == my_gen:
+			_connecting = false
 		push_warning("connect_to_host(%s:%d) 失败：%d" % [host, port, err])
 		return false
 
 	var deadline := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
 	while Time.get_ticks_msec() < deadline:
-		_peer.poll()
-		var status := _peer.get_status()
+		if _conn_gen != my_gen:
+			# 连接已被别人接管 / 判死 / 主动断开：旧协程的 socket 已不属于当前流水
+			peer.disconnect_from_host()
+			return false
+		peer.poll()
+		var status := peer.get_status()
 		if status == StreamPeerTCP.STATUS_CONNECTED:
-			_peer.set_no_delay(true)
+			peer.set_no_delay(true)
 			_rx = PackedByteArray()
 			_inbox.clear()
 			session_token = ""
@@ -153,6 +180,10 @@ func connect_to(host: String, port: int) -> bool:
 			break
 		await get_tree().process_frame
 
+	if _conn_gen != my_gen:
+		# 建连期间被接管 / 判死：只收拾自己手上的 socket，不碰成员状态
+		peer.disconnect_from_host()
+		return false
 	_connecting = false
 	_peer.disconnect_from_host()
 	_release_busy_on_reconnect()
@@ -162,6 +193,23 @@ func connect_to(host: String, port: int) -> bool:
 
 func disconnect_from_server() -> void:
 	_peer.disconnect_from_host()
+	_rx = PackedByteArray()
+	_inbox.clear()
+	clear_token()
+	reset_rtt()
+	_release_busy_on_reconnect()
+	_set_connected(false)
+
+
+## 判定当前 TCP 已死（半开连接 / 对方无 RST 消亡）并走完整拆除：
+## 1) 提升代次，让还在等响应的请求协程与在建连协程立刻自检失败收工；
+## 2) 断开 + 清缓冲 + 清 Token / RTT / 僵尸锁；
+## 3) 广播 connection_changed(false)，net_sync 收到后启动断线重连。
+## 只清理"当前连接"：上个请求超时清的是同一条死的 TCP，不影响别的东西。
+func _force_disconnect() -> void:
+	_conn_gen += 1
+	if _peer != null:
+		_peer.disconnect_from_host()
 	_rx = PackedByteArray()
 	_inbox.clear()
 	clear_token()
@@ -243,6 +291,13 @@ func _process(_delta: float) -> void:
 			# 会被 _request_once 自己的 DISCONNECTED 兜底释放掉，这里处理被杀的协程）。
 			_release_busy_on_reconnect()
 			_set_connected(false)
+		# 建连中协程被杀（场景切换 / 节点释放）时 _connecting 会滞留：socket 已 ERROR / 断开
+		# 时这里兜底清掉并升代次，否则下一次 connect_to 会卡在 `while _connecting` 无限自旋
+		# （"没发 hello"的一种来源）。CONNECTING 状态可能是正常在飞的建连，不能动，
+		# 那种僵尸由 connect_to 的 _CONNECT_STEAL_MSEC 抢占处理。
+		if _connecting and (status == StreamPeerTCP.STATUS_ERROR or status == StreamPeerTCP.STATUS_NONE):
+			_connecting = false
+			_conn_gen += 1
 		return
 
 	_peer.poll()
@@ -377,6 +432,7 @@ func _request_once(action: String, action_data: String, device_hex: String, user
 		return _fake_fail("NETWORK_ERROR", "发送失败（错误码 %d）" % err)
 
 	var deadline := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
+	var got_any_frame := false
 	while Time.get_ticks_msec() < deadline:
 		if not _inbox.is_empty():
 			var resp: Dictionary = _inbox.pop_front()
@@ -387,11 +443,18 @@ func _request_once(action: String, action_data: String, device_hex: String, user
 				if str(resp.get("kind", "")) != "NETWORK_ERROR":
 					_record_rtt(sent_usec)
 				return resp
+			got_any_frame = true
 			continue
 		if not is_connected_to_server():
 			return _fake_fail("DISCONNECTED", "连接已断开")
 		await get_tree().process_frame
 
+	# 半开 TCP（对方无 RST 消亡 / 防火墙吞包）的特征：整个超时周期一个字节都没收到。
+	# 这类连接 poll() 永远报 CONNECTED，光等永远发现不了；超时就强判死，
+	# 撕掉连接并广播 connection_changed(false)，net_sync 收到后自动走断线重连。
+	if not got_any_frame and is_connected_to_server():
+		push_warning("请求 %s 超时且全程无响应，判定 TCP 半开，强制断开" % action)
+		_force_disconnect()
 	return _fake_fail("TIMEOUT", "服务器响应超时")
 
 
@@ -441,6 +504,11 @@ func _request_batch_once(calls: Array, device_hex: String, user_id: String) -> A
 	if out.size() == n:
 		_record_rtt(sent_usec)
 		return out
+	# 半开 TCP（对方无 RST 消亡）：整个超时周期一个帧都没收到，与单请求同规则强判死，
+	# 广播 connection_changed(false) 让 net_sync 走断线重连（收到过帧的报文级错误不算）。
+	if out.is_empty() and is_connected_to_server():
+		push_warning("批量请求超时且全程无响应，判定 TCP 半开，强制断开")
+		_force_disconnect()
 	# 报文级错误（token 失效 / 哈希不符 / 版本不认）会让服务端只回一帧：
 	# 把缺的补成**同一个错误码**，上层才能按真实原因处理（否则会误判成超时）。
 	var code := "TIMEOUT"
