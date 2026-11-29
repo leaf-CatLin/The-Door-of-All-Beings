@@ -2,9 +2,11 @@ extends CanvasLayer
 ## 角色面板（按 E 展开 / 收起）—— HTML 原型的严格 Godot 移植。
 ##
 ## 设计来源：reference/ui/hud_demo.html（浏览器里的交互原型）。
-## **v1.7~v1.9：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子。
-## 所有坐标都按 1280×720 设计稿铺，缩放完全交给项目级 stretch=canvas_items 统一处理
-## （HUD 与面板同坐标系，任何窗口比例下严格对齐）：
+## **v1.7~v1.10：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子。
+## 所有坐标都按 1280×720 设计稿铺。
+## v1.10 起：面板整体缩小为窗口中央的 60%（四周各留 20% 边距），
+## 设计坐标 → 逻辑坐标（scale 0.6 + 居中）→ 窗口（stretch=canvas_items）两级线性串联，
+## 与 HUD 在任意窗口比例下方向一致、互不冲突：
 ##   * **没有卡片底板**：页面内容直接渲染在 3D 场景上（.panel 透明无边框）；
 ##   * **槽位按钮 .slot**：68×68、圆角 17、玻璃底 rgba(255,255,255,.10)、
 ##     1px 白 28% 描边，图标 64%（≈43px）居中，hover 提亮、on 淡黄高亮；
@@ -48,6 +50,10 @@ const SKILL_NAMES := ["火", "水", "木", "金", "土"]
 
 ## 图标路径（资源母本在根 assets/，游戏内是 res://assets/...）。
 const ICON_DIR := "res://assets/icons/buttons/hud/"
+
+## v1.10：卡片缩放。
+const DESIGN_SIZE := Vector2(1280, 720)   ## 设计稿基准尺寸（HTML 原型）
+const CARD_RATIO := 0.6                   ## 卡片占窗口比例（四周各留 20% 边距）
 
 signal panel_visibility_changed(visible_now: bool)
 
@@ -211,13 +217,16 @@ func skill_cap_by_spirit(level: int) -> int:
 func _build_ui() -> void:
 	_root = Control.new()
 	_root.name = "PanelRoot"
-	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# v1.10：**卡片缩小**。根不再铺满全屏，而是保持 1280×720 设计尺寸，
+	# 整体 scale 0.6 + 居中 → 卡片 = 窗口中央 60%，四周各留 20% 边距。
+	# 灰卡 / 页面 / 槽位 / composer 全是 _root 子节点，随卡整体缩放。
+	_root.size = DESIGN_SIZE
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
 	# v1.8：**灰卡片**（用户指定：rgb(200,200,200) 70% 不透明）。
-	# 全屏铺在内容底下：E 弹出时整个画面罩一层半透灰，HTML 内容画在灰卡上。
-	# mouse_filter=STOP：灰卡期间场景点击被挡住（也不会误触按钮区外）。
+	# 铺满整个 _root（= 窗口中央 60% 区域）：E 弹出时罩一层半透灰，HTML 内容画在灰卡上。
+	# mouse_filter=STOP：灰卡期间卡内点击被挡住（卡外 20% 边距露出场景，可点）。
 	_card_bg = ColorRect.new()
 	_card_bg.name = "CardBg"
 	_card_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -229,9 +238,24 @@ func _build_ui() -> void:
 	_build_slot_bar()
 	_build_composer()
 
-	# v1.9：**不手动缩放**。面板与 HUD 共用项目级 stretch=canvas_items 的
-	# 1280×720 设计坐标系——引擎对全部 CanvasLayer 内容统一缩放，任何窗口比例下
-	# 面板与 HUD 严格对齐（之前的手动 _apply_scale 会在非基准窗口叠加二次缩放，错位）。
+	# v1.10：卡片缩放到窗口中央 60%（四周 20% 边距）。
+	# 在 stretch=canvas_items 的逻辑坐标系内做**有意**的统一变换，不与引擎缩放冲突
+	#（引擎负责「逻辑坐标→窗口」，这里负责「设计坐标→逻辑坐标」，两级线性串联）。
+	get_viewport().size_changed.connect(_apply_card_scale)
+	_apply_card_scale()
+
+
+## v1.10：卡片 = 窗口中央 60%，四周各留 20% 边距。
+## 设计尺寸 1280×720 缩放 0.6 → 768×432；在逻辑视口内居中，
+## 标准 16:9（逻辑 1280×720）时四周边距恰为 256/144px = 窗口的 20%。
+func _apply_card_scale() -> void:
+	if _root == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 0 or vp.y <= 0:
+		return
+	_root.scale = Vector2(CARD_RATIO, CARD_RATIO)
+	_root.position = (vp - DESIGN_SIZE * CARD_RATIO) * 0.5
 
 
 ## v1.7：**常驻底部消息发送框** #composer（HTML 原样）：
