@@ -97,9 +97,6 @@ func _refresh_life_hud() -> void:
 		_hud.call("set_red", bool(st.get("red", false)))
 	# v1.8：面板卡片内的完整状态条由 HUD 构建并挂在面板 _root 下（attach_card_status），
 	# 数据与本 HUD 左上精简条同源——上面的 set_life 会同步刷新两者，无需再喂面板。
-	# online 计数喂给右上角 #online。
-	if _hud.has_method("set_online"):
-		_hud.call("set_online", int(st.get("online", 0)))
 
 
 ## 战斗反馈（net_sync 的 combat_message）：命中给「部位 × 倍率 伤害」，未命中给原因。
@@ -243,8 +240,8 @@ func _setup_character_panel() -> void:
 
 
 ## 面板开合：展开时释放鼠标（要能点按钮），收起时恢复捕获（回到第一人称）。
-## v1.8：顺带把开合状态同步给 HUD——面板开 → 左上角精简条隐藏，卡片内完整条接管；
-## 面板关 → 左上角精简条（去头像）恢复显示。
+## v1.11：开合状态同步给 HUD——面板开 → 左上角 #status 隐藏，卡内完整 #status 接管；
+## 面板关 → 左上角 #status（带头像）恢复显示。任何时候屏上只有一处 #status。
 func _on_panel_visibility_changed(open_now: bool) -> void:
 	if _hud != null and _hud.has_method("set_panel_open"):
 		_hud.call("set_panel_open", open_now)

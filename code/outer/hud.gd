@@ -52,19 +52,19 @@ var _wipe_material: ShaderMaterial
 var _hint_text := ""
 var _hint_shown := false
 
-## 常驻状态栏：严格复刻 HTML #status（v1.8：面板关时左上角显示「去头像」精简进度条；
-## 面板开时整个左上角隐藏，改由卡片内的完整 #status 接管）。
+## 常驻状态栏：严格复刻 HTML #status（HTML 里它位于 #stage 卡内、随卡缩放）。
+## Godot 屏上 **同一时刻只有一处** #status：
+##   * E 面板关：屏幕左上条显示（头像 + 四条 + LV，hud.gd 构建）；
+##   * E 面板开：屏幕左上条隐藏，卡内完整 #status（attach_card_status 注入面板）
+##     接管显示，数值同源（都走 set_life）。
 var _life_root: Control
-var _life_panel: Control          ## 整个 #status 横排容器（v1.8：不含头像，即「去头像」精简条）
-var _ui_open := false             ## E 面板是否打开（打开时左上角状态条让位给卡片内状态条）
+var _life_panel: Control          ## 屏幕左上 #status 横排容器（头像 + 四条 + LV，HTML 原样）
+var _ui_open := false             ## E 面板是否打开（开 → 左上条隐藏、卡内条接管）
 var _bar_stamina: Dictionary      ## {root, fill} —— 体力
 var _bar_mana: Dictionary         ## 技能蓝
 var _bar_hp: Dictionary           ## 血量
 var _bar_spirit: Dictionary       ## 灵力（升级进度）
 var _digits_row: HBoxContainer    ## 等级数字（用素材库的 nums/*.svg）
-## 右上角在线人数（HTML #online）：图标 + 数字行。
-var _online_row: PanelContainer    ## 整个 #online 玻璃条（PanelContainer 自动按内容撑开）
-var _online_digits: HBoxContainer ## 在线人数的数字图标行
 ## 红名徽标（§12）：只有 state.red 为真时才露面。
 var _red_label: Label
 ## 濒死 / 旁观的中央提示（大字）。
@@ -106,12 +106,11 @@ func _ready() -> void:
 
 ## 运行时构建常驻状态栏与中央死亡提示（不改 .tscn，避免和现有布局打架）。
 ##
-## v1.7：**严格复刻 HTML #status**（reference/ui/hud_demo.html）：
-##   * 左上 (22, 20)，头像 74×74 淡黄圆 + ren 图标 62% 居中；
+## v1.11：**严格复刻 HTML #status**（reference/ui/hud_demo.html）：
+##   * 屏上仅一处 #status：面板关 → 左上条（(22,20)，头像 74×74 金色径向渐变圆 +
+##     ren 图标 62% 居中）；面板开 → 左上条隐藏、卡内条接管（同一份数据）。
 ##   * 四条进度条：210 / 192 / 174 / 156 宽、11 高、圆角 6、gap 6；
-##   * LV 标签 13px + 等级数字图标 27 高；
-##   * **常驻显示**：E 面板打开时不隐藏（HTML 里 #status 与页面 overlay 互不影响）。
-## 顺带把右上角「在线人数」#online 也按 HTML 建出来（30px 图标 + 19px 数字）。
+##   * LV 标签 13px + 等级数字图标 27 高。
 func _build_life_ui() -> void:
 	_life_root = Control.new()
 	_life_root.name = "LifeRoot"
@@ -119,9 +118,7 @@ func _build_life_ui() -> void:
 	_life_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_life_root)
 
-	# #status：左上 (22, 20)，横排 = 条列（v1.8：**不含头像** → 面板关闭时左上角
-	# 显示的就是「HTML #status 去掉头像」的样子，条列直接从 x=22 开始；
-	# 头像只出现在 E 面板卡片内的完整状态条里，见 attach_card_status()）
+	# #status：左上 (22, 20)，横排 = 头像 + 条列（HTML 原样：头像常驻）。
 	var status := HBoxContainer.new()
 	status.name = "Status"
 	status.position = Vector2(22.0, 20.0)
@@ -130,6 +127,11 @@ func _build_life_ui() -> void:
 	status.visible = false          # 等第一次 set_life 再露面
 	_life_panel = status
 	_life_root.add_child(status)
+
+	# #avatar：74×74 圆 + 金色径向渐变 + 2px 白边 + 外圈 3px 绿晕 + ren 图标 62% 居中
+	# （HTML #status 第一项；与面板内 attach_card_status 的头像共用 _make_avatar）
+	var avatar := _make_avatar()
+	status.add_child(avatar)
 
 	# #bars：左侧一列（体力 / 技能蓝 / 血量 / 灵力），HTML 原宽 210/192/174/156
 	var bars := VBoxContainer.new()
@@ -213,47 +215,6 @@ func _build_life_ui() -> void:
 	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_toast_label.visible = false
 	_life_root.add_child(_toast_label)
-
-	# #online：右上 (right 24, top 24)，玻璃条 = 30px 图标 + 19px 数字（HTML 原样）
-	# PanelContainer：自动按「content margin + 子节点」撑开，等价 HTML 内边距撑开模型
-	var online := PanelContainer.new()
-	online.name = "Online"
-	online.position = Vector2(1280 - 24 - 160, 24)
-	online.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var online_style := StyleBoxFlat.new()
-	online_style.bg_color = Color(1, 1, 1, 0.10)
-	online_style.border_color = Color(1, 1, 1, 0.28)
-	online_style.set_border_width_all(1)
-	online_style.set_corner_radius_all(22)
-	online_style.content_margin_left = 7
-	online_style.content_margin_right = 15
-	online_style.content_margin_top = 7
-	online_style.content_margin_bottom = 7
-	online.add_theme_stylebox_override("panel", online_style)
-	_online_row = online
-	_life_root.add_child(online)
-
-	var online_box := HBoxContainer.new()
-	online_box.add_theme_constant_override("separation", 7)
-	online_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	online.add_child(online_box)
-
-	var online_icon := _load_hud_icon("counter/online_counter")
-	if online_icon != null:
-		var icon_img := TextureRect.new()
-		icon_img.texture = online_icon
-		icon_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		icon_img.custom_minimum_size = Vector2(30, 30)
-		icon_img.size = Vector2(30, 30)
-		icon_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		online_box.add_child(icon_img)
-
-	_online_digits = HBoxContainer.new()
-	_online_digits.name = "Digits"
-	_online_digits.add_theme_constant_override("separation", 1)
-	_online_digits.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	online_box.add_child(_online_digits)
 
 
 func _make_label(size: int, color: Color) -> Label:
@@ -373,6 +334,72 @@ func _load_hud_icon(rel_path: String) -> Texture2D:
 	return tex
 
 
+## HTML #avatar：74×74 金色径向渐变圆 + 2px 白边 + 外圈 3px 绿晕 + ren 图标 62% 居中。
+## 屏幕左上条与卡内状态条共用，保证两处头像 1:1 一致。
+##
+## 结构（Godot 无原生圆角裁剪 / StyleBoxFlat 不支持纹理）：
+##   底 Panel  —— 透明底 + 2px 白边(.72) + 3px 绿晕（圆形：corner 9999），负责描边与外圈光晕；
+##   渐变层    —— 全幅 TextureRect：GradientTexture2D 径向渐变 + circle_mask 圆形裁剪；
+##   ren 图标  —— 62%（±14px）居中、opacity .82。
+func _make_avatar() -> Panel:
+	var avatar := Panel.new()
+	avatar.name = "Avatar"
+	avatar.custom_minimum_size = Vector2(74, 74)
+	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	# 底：透明 + 圆 + 白边 + 绿晕（StyleBoxFlat 只承担描边与阴影，不画纹理）
+	var base_style := StyleBoxFlat.new()
+	base_style.bg_color = Color(0, 0, 0, 0)
+	base_style.border_color = Color(1, 1, 1, 0.72)
+	base_style.set_border_width_all(2)
+	base_style.set_corner_radius_all(9999)
+	base_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)   # 0 0 0 3px 绿圈
+	base_style.shadow_size = 3
+	base_style.shadow_offset = Vector2(0, 0)
+	avatar.add_theme_stylebox_override("panel", base_style)
+
+	# 渐变层：radial-gradient(circle at 36% 30%, #fbf39b, #ffcf6f 58%, #c99a3e)
+	var grad_tex := GradientTexture2D.new()
+	var av_grad := Gradient.new()
+	av_grad.offsets = PackedFloat32Array([0.0, 0.58, 1.0])
+	av_grad.colors = PackedColorArray([Color("#fbf39b"), Color("#ffcf6f"), Color("#c99a3e")])
+	grad_tex.gradient = av_grad
+	grad_tex.fill = GradientTexture2D.FILL_RADIAL
+	grad_tex.fill_from = Vector2(0.36, 0.30)
+	grad_tex.fill_to = Vector2(1.0, 1.0)   # 最远角，对应 HTML circle 无半径 → farthest-corner
+	grad_tex.width = 148
+	grad_tex.height = 148
+	var grad_layer := TextureRect.new()
+	grad_layer.name = "Grad"
+	grad_layer.texture = grad_tex
+	grad_layer.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	grad_layer.stretch_mode = TextureRect.STRETCH_SCALE
+	grad_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	grad_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var circle_mat := ShaderMaterial.new()
+	circle_mat.shader = load("res://shaders/circle_mask.gdshader")
+	grad_layer.material = circle_mat
+	avatar.add_child(grad_layer)
+
+	# ren 图标：62% 居中、opacity .82
+	var ren_tex := _load_hud_icon("counter/ren")
+	if ren_tex != null:
+		var ren_img := TextureRect.new()
+		ren_img.texture = ren_tex
+		ren_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ren_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ren_img.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		ren_img.offset_left = 14.0
+		ren_img.offset_right = -14.0
+		ren_img.offset_top = 14.0
+		ren_img.offset_bottom = -14.0
+		ren_img.modulate = Color(1, 1, 1, 0.82)
+		ren_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		avatar.add_child(ren_img)
+	return avatar
+
+
 ## 加载数字图标（nums/0..9.svg），带缓存。
 func _load_num_icon(digit: String) -> Texture2D:
 	if _num_cache.has(digit):
@@ -471,8 +498,8 @@ func set_life(
 		"stamina": stamina, "stamina_max": stamina_max,
 		"mana": mana, "mana_max": mana_max,
 	}
-	# v1.8：左上角精简进度条——面板关时显示；面板开时隐藏（由卡片内状态条接管）。
-	# 这里只保证「面板关时可见」，开/关切换由 set_panel_open 统一控制。
+	# 屏幕左上条：面板关时显示（此时卡片不存在、卡内 #status 也不显示）。
+	# 面板开时由卡内完整 #status 接管，避免重复。
 	_life_panel.visible = not _ui_open
 
 	# F3 调试面板的原始数值（生命 123/150、灵力、等级、击杀/死亡）
@@ -530,8 +557,10 @@ func set_life(
 		_death_label.visible = false
 
 
-## v1.8：E 面板开合时切换左上角状态条的"精简 / 全隐藏"。
-## 面板关 → 左上角显示去头像进度条；面板开 → 左上角隐藏，卡片内完整状态条接管。
+## HTML #status 的唯一性是关键：它只存在于 #stage 卡内（带头像、随卡缩放）。
+## Godot 面板开 → 屏幕左上条隐藏，卡内完整 #status（attach_card_status）接管；
+## 面板关 → 卡消失，屏幕左上条显示（带头像，等效 HTML #status 的视觉）。
+## 任何时刻**只显示一处** #status，避免两处头像重复。
 func set_panel_open(open_now: bool) -> void:
 	_ui_open = open_now
 	if _life_panel != null:
@@ -552,35 +581,9 @@ func attach_card_status(host: Control) -> void:
 	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(status)
 
-	# 头像：完整版里显示
-	var avatar := Panel.new()
-	avatar.name = "Avatar"
-	avatar.custom_minimum_size = Vector2(74, 74)
-	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var av_style := StyleBoxFlat.new()
-	av_style.bg_color = Color(0.984, 0.953, 0.608, 1.0)
-	av_style.border_color = Color(1, 1, 1, 0.72)
-	av_style.set_border_width_all(2)
-	av_style.set_corner_radius_all(9999)
-	av_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)
-	av_style.shadow_size = 3
-	avatar.add_theme_stylebox_override("panel", av_style)
+	# 头像：完整版里显示（HTML #avatar：74×74 金色径向渐变圆 + ren 图标 62% 居中）
+	var avatar := _make_avatar()
 	status.add_child(avatar)
-	var ren_tex := _load_hud_icon("counter/ren")
-	if ren_tex != null:
-		var ren_img := TextureRect.new()
-		ren_img.texture = ren_tex
-		ren_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		ren_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ren_img.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		ren_img.offset_left = 14.0
-		ren_img.offset_right = -14.0
-		ren_img.offset_top = 14.0
-		ren_img.offset_bottom = -14.0
-		ren_img.modulate = Color(1, 1, 1, 0.82)
-		ren_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		avatar.add_child(ren_img)
 
 	var bars := VBoxContainer.new()
 	bars.add_theme_constant_override("separation", 6)
@@ -645,30 +648,6 @@ func set_status_visible(value: bool) -> void:
 func _set_life_defaults() -> void:
 	# HTML DEFAULTS：hp 82/100、stamina 64/100、mana 41/100、spiritTotal 0 → level 0
 	set_life(82.0, 100.0, 0.0, 0, 0, 0, 0.0, 0.0, 64.0, 100.0, 41.0, 100.0)
-	set_online(103521)
-	_show_online(true)
-
-
-## 设置右上角在线人数（HTML #online 的数字，带千分位逗号）。
-func set_online(value: int) -> void:
-	if _online_digits == null:
-		return
-	var text := str(value)
-	# 千分位：从右往左每 3 位插一个分隔点
-	var formatted := ""
-	var count := 0
-	for i in range(text.length() - 1, -1, -1):
-		formatted = text[i] + formatted
-		count += 1
-		if count % 3 == 0 and i > 0:
-			formatted = "," + formatted
-	_set_digit_icons(_online_digits, formatted, 19.0)
-
-
-## 右上角在线条显隐（数据到达后再露面）。
-func _show_online(show: bool) -> void:
-	if _online_row != null:
-		_online_row.visible = show
 
 
 ## 把一串字符（可含逗号）渲染成一排数字图标，高度统一。
@@ -719,7 +698,7 @@ func set_red(value: bool) -> void:
 	_red_label.visible = value
 	_red_label.text = "红名 · 可被无限制攻击"
 	if value and _life_panel != null:
-		# v1.8：尊重面板开合——面板开时左上精简条隐藏（卡片内完整条接管）
+		# 红名不改显隐：面板开/关由 set_panel_open 统一控制（任何时候只显一处 #status）
 		_life_panel.visible = not _ui_open
 
 

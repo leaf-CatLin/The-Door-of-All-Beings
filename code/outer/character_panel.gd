@@ -2,16 +2,19 @@ extends CanvasLayer
 ## 角色面板（按 E 展开 / 收起）—— HTML 原型的严格 Godot 移植。
 ##
 ## 设计来源：reference/ui/hud_demo.html（浏览器里的交互原型）。
-## **v1.7~v1.10：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子。
+## **v1.7~v1.11：严格按照 HTML 草图实现** —— HTML 草图的样子就是游戏里实际渲染的样子。
 ## 所有坐标都按 1280×720 设计稿铺。
-## v1.10 起：面板整体缩小为窗口中央的 60%（四周各留 20% 边距），
-## 设计坐标 → 逻辑坐标（scale 0.6 + 居中）→ 窗口（stretch=canvas_items）两级线性串联，
+## v1.11 起：面板整体缩小为窗口中央的 70%（四周各留 15% 边距，对齐 HTML fit() 0.70），
+## 设计坐标 → 逻辑坐标（scale 0.70 + 居中）→ 窗口（stretch=canvas_items）两级线性串联，
 ## 与 HUD 在任意窗口比例下方向一致、互不冲突：
-##   * **没有卡片底板**：页面内容直接渲染在 3D 场景上（.panel 透明无边框）；
+##   * **玻璃卡底 = HTML #stage**：半透明深色 rgba(10,18,14,.34) + 16px 圆角 +
+##     1px 白 20% 描边 + 大软下投影；毛玻璃 blur(16px) 无原生等效 → 半透明近似，
+##     3D 场景从卡内透出（这是设计意图："透过面板能看到场景"）；
+##   * **没有卡片底板**：页面内容直接渲染在场景上（.panel 透明无边框）；
 ##   * **槽位按钮 .slot**：68×68、圆角 17、玻璃底 rgba(255,255,255,.10)、
 ##     1px 白 28% 描边，图标 64%（≈43px）居中，hover 提亮、on 淡黄高亮；
-##   * **角色信息（头像 + 四条 + LV）常驻左上角**，属于 HUD（hud.gd 的 #status），
-##     不在面板里重绘——E 打开面板时它照常显示；
+##   * **角色信息（头像 + 四条 + LV）只存在卡内 #status**（HTML 唯一一份），
+##     随卡缩放；屏幕左上条由 hud.gd 提供（面板开时不重复显示）；
 ##   * **纯图标 + 几何化**：按钮不写字，位置固定；
 ##   * **半透明**：所有控件只占很低的底色，透过它们仍能看见背后的场景。
 ##
@@ -51,9 +54,9 @@ const SKILL_NAMES := ["火", "水", "木", "金", "土"]
 ## 图标路径（资源母本在根 assets/，游戏内是 res://assets/...）。
 const ICON_DIR := "res://assets/icons/buttons/hud/"
 
-## v1.10：卡片缩放。
+## v1.10：卡片缩放（HTML fit() 的 70%：--s = fit * 0.70，四周留 ~30% 边距）。
 const DESIGN_SIZE := Vector2(1280, 720)   ## 设计稿基准尺寸（HTML 原型）
-const CARD_RATIO := 0.6                   ## 卡片占窗口比例（四周各留 20% 边距）
+const CARD_RATIO := 0.70                  ## 卡片占窗口比例（对齐 HTML #stage 缩放 0.70）
 
 signal panel_visibility_changed(visible_now: bool)
 
@@ -110,9 +113,9 @@ var _chat: Array = [
 	{"who": "我", "text": "好，等我过去", "mine": true},
 ]
 
-# ---------------------------------------------------------------- 节点
-var _root: Control            ## 整块面板的根（随之缩放）
-var _card_bg: ColorRect       ## v1.8 全屏灰卡底（rgb(200,200,200) @ 70%），E 面板的"卡片"
+# ================================================================ 节点
+var _root: Control            ## 整块面板的根（随之缩放 = HTML #stage 卡）
+var _stage_glass: Panel       ## #stage 的半透明玻璃卡底（深色玻璃，见 HTML #stage）
 var _slot_bar: Control        ## 右侧 + 左下按钮区
 var _page_root: Control       ## 页面容器
 var _page_nodes := {}         ## key -> Control
@@ -218,21 +221,33 @@ func _build_ui() -> void:
 	_root = Control.new()
 	_root.name = "PanelRoot"
 	# v1.10：**卡片缩小**。根不再铺满全屏，而是保持 1280×720 设计尺寸，
-	# 整体 scale 0.6 + 居中 → 卡片 = 窗口中央 60%，四周各留 20% 边距。
-	# 灰卡 / 页面 / 槽位 / composer 全是 _root 子节点，随卡整体缩放。
+	# 整体 scale 0.70 + 居中 → 卡片 = 窗口中央 70%，四周各留 15% 边距。
+	# （对齐 HTML #stage 的 fit() → scale(0.70)）
+	# 玻璃卡 / 页面 / 槽位 / composer 全是 _root 子节点，随卡整体缩放。
 	_root.size = DESIGN_SIZE
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	# v1.8：**灰卡片**（用户指定：rgb(200,200,200) 70% 不透明）。
-	# 铺满整个 _root（= 窗口中央 60% 区域）：E 弹出时罩一层半透灰，HTML 内容画在灰卡上。
-	# mouse_filter=STOP：灰卡期间卡内点击被挡住（卡外 20% 边距露出场景，可点）。
-	_card_bg = ColorRect.new()
-	_card_bg.name = "CardBg"
-	_card_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_card_bg.color = Color(200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 0.70)
-	_card_bg.mouse_filter = Control.MOUSE_FILTER_STOP
-	_root.add_child(_card_bg)
+	# v1.10：**玻璃卡底**（对齐 HTML #stage）。
+	# #stage：background rgba(10,18,14,.34)；border 1px rgba(255,255,255,.20)；
+	# border-radius 16px；box-shadow 大而软的下投影 + 内描边。
+	# backdrop-filter: blur(16px)（毛玻璃）Godot 无原生等效 → 用半透明深色近似，
+	# 3D 世界仍能从卡内透出（等价于把 blur 降到最小）。
+	_stage_glass = Panel.new()
+	_stage_glass.name = "StageGlass"
+	_stage_glass.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_stage_glass.mouse_filter = Control.MOUSE_FILTER_STOP
+	var glass_style := StyleBoxFlat.new()
+	glass_style.bg_color = Color(10.0 / 255.0, 18.0 / 255.0, 14.0 / 255.0, 0.34)
+	glass_style.border_color = Color(1, 1, 1, 0.20)
+	glass_style.set_border_width_all(1)
+	glass_style.set_corner_radius_all(16)
+	glass_style.shadow_color = Color(0, 0, 0, 0.50)
+	glass_style.shadow_size = 70
+	glass_style.shadow_offset = Vector2(0, 26)
+	glass_style.set_content_margin_all(0)
+	_stage_glass.add_theme_stylebox_override("panel", glass_style)
+	_root.add_child(_stage_glass)
 
 	_build_pages()
 	_build_slot_bar()
@@ -245,9 +260,9 @@ func _build_ui() -> void:
 	_apply_card_scale()
 
 
-## v1.10：卡片 = 窗口中央 60%，四周各留 20% 边距。
-## 设计尺寸 1280×720 缩放 0.6 → 768×432；在逻辑视口内居中，
-## 标准 16:9（逻辑 1280×720）时四周边距恰为 256/144px = 窗口的 20%。
+## v1.10：卡片 = 窗口中央 70%，四周各留 15% 边距（对齐 HTML fit() 的 0.70）。
+## 设计尺寸 1280×720 缩放 0.70 → 896×504；在逻辑视口内居中，
+## 标准 16:9（逻辑 1280×720）时四周边距恰为 192/108px = 窗口的 15%。
 func _apply_card_scale() -> void:
 	if _root == null:
 		return
