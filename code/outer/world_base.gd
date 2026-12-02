@@ -95,6 +95,10 @@ func _refresh_life_hud() -> void:
 	)
 	if _hud.has_method("set_red"):
 		_hud.call("set_red", bool(st.get("red", false)))
+	# v1.12：昵称同源推送（服务端权威 user_name → player_name；set_user_name 幂等，
+	# 值没变就是 no-op，0.1s 一推无压力）。
+	if _hud.has_method("set_user_name") and _net_sync.has_method("user_name"):
+		_hud.call("set_user_name", str(_net_sync.call("user_name")))
 	# v1.8：面板卡片内的完整状态条由 HUD 构建并挂在面板 _root 下（attach_card_status），
 	# 数据与本 HUD 左上精简条同源——上面的 set_life 会同步刷新两者，无需再喂面板。
 

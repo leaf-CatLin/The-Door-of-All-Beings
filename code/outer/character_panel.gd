@@ -50,6 +50,9 @@ const LINE := Color(1, 1, 1, 0.58)
 ## 五个物种能力（与原型 SKILLS 一致）。
 const SKILL_KEYS := ["fire", "water", "wood", "metal", "earth"]
 const SKILL_NAMES := ["火", "水", "木", "金", "土"]
+## 能力按钮的 SVG 图标（自绘纯白几何符号，统一放 skill/ 子目录，靠 modulate 染色）。
+## 白色底图 → 常态 COLOR_PALE、顶到上限 COLOR_AMBER，由 _refresh_skill_page 驱动。
+const SKILL_ICON_DIR := "res://assets/icons/buttons/hud/skill/"
 
 ## 图标路径（资源母本在根 assets/，游戏内是 res://assets/...）。
 const ICON_DIR := "res://assets/icons/buttons/hud/"
@@ -126,6 +129,8 @@ var _open := false
 var _radar_now: Polygon2D
 var _radar_cap: Polygon2D
 var _star_buttons: Array = []
+## 每个角按钮的图标节点（与 _star_buttons 一一对应；modulate 染色用）。
+var _star_icons: Array = []
 
 ## v1.7 常驻底部消息发送框 #composer（HTML 原样：560×46 圆角 23 玻璃条）。
 var _composer: Panel            ## 整个 #composer 玻璃条
@@ -372,13 +377,24 @@ func _make_slot(page_key: String, icon_name: String) -> Button:
 	btn.text = ""
 	btn.mouse_filter = Control.MOUSE_FILTER_STOP
 
-	# 图标：从素材库加载，取不到就退化成纯色方块（不崩）。
-	# HTML #avatar img / .slot img：width:64%;height:64%;object-fit:contain → 68*0.64≈43.5
-	var tex := _load_icon(icon_name)
-	if tex != null:
-		btn.icon = tex
-		btn.expand_icon = true
-		btn.add_theme_constant_override("icon_max_width", 44)
+	# 图标：CenterContainer 包固定 44×44 TextureRect（HTML .slot img 64% ≈ 68*0.64）。
+	# 不用 btn.icon / expand_icon：Button 自带的图标对齐在 4.x 受内容边距影响、且非正方形
+	# 图标会发生肉眼可见的偏移（9 个槽各自偏心），CenterContainer 能做到任意尺寸严格居中。
+	var centerC := CenterContainer.new()
+	centerC.name = "IconWrap"
+	centerC.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	centerC.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var icon := TextureRect.new()
+	icon.name = "Icon"
+	icon.texture = _load_icon(icon_name)
+	if icon.texture != null:
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.custom_minimum_size = Vector2(44, 44)
+		icon.size = Vector2(44, 44)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	centerC.add_child(icon)
+	btn.add_child(centerC)
 
 	btn.add_theme_stylebox_override("normal", _slot_style(false))
 	btn.add_theme_stylebox_override("hover", _slot_style(false, true))
@@ -526,12 +542,31 @@ func _build_skill_page() -> Control:
 		btn.size = Vector2(btn_r * 2.0, btn_r * 2.0)
 		btn.position = pos - btn.size * 0.5
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.text = SKILL_NAMES[i]        # 暂时用字，等图标做好再换
-		btn.add_theme_font_size_override("font_size", 20)
+		btn.text = ""        # v1.12：改图标，不再写字
 		btn.add_theme_stylebox_override("normal", _circle_style(false))
 		btn.add_theme_stylebox_override("hover", _circle_style(false, true))
 		btn.add_theme_stylebox_override("pressed", _circle_style(false, true))
 		btn.pressed.connect(_on_skill_pressed.bind(i))
+
+		# 能力图标：纯白几何符号，常态染 COLOR_PALE、顶到上限染 COLOR_AMBER
+		# （染色只作用于图标本身，玻璃圆底不受影响，和 HTML 符号色一致）。
+		# 尺寸：图标盒 = 按钮同尺寸（76px）。HTML 里符号按 S=BTN_R/30 等比放大、
+		# 只占按钮直径约 47%（fire 28×S≈35px）；SVG 内容占 256 画布的 120/256，
+		# 盒 76px → 字形 ≈ 35px，正好与 HTML 一致。TextureRect 居中不裁剪。
+		var icon := TextureRect.new()
+		icon.name = "Icon"
+		icon.texture = _load_skill_icon(SKILL_KEYS[i])
+		if icon.texture != null:
+			icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			icon.custom_minimum_size = Vector2(btn_r * 2.0, btn_r * 2.0)
+			icon.size = Vector2(btn_r * 2.0, btn_r * 2.0)
+			icon.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+			icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			icon.modulate = COLOR_PALE
+			btn.add_child(icon)
+		_star_icons.append(icon)
+
 		page.add_child(btn)
 		_star_buttons.append(btn)
 
@@ -830,6 +865,14 @@ func _make_info_row(label_text: String, value_text: String, switch: bool) -> Con
 	return panel
 
 
+func _load_skill_icon(key: String) -> Texture2D:
+	var path := SKILL_ICON_DIR + key + ".svg"
+	if ResourceLoader.exists(path):
+		return load(path) as Texture2D
+	push_warning("能力图标未找到：" + path)
+	return null
+
+
 # ================================================================ 交互
 
 func _on_slot_pressed(page_key: String) -> void:
@@ -916,12 +959,15 @@ func _refresh_skill_page() -> void:
 		pts.append(_pentagon_vertex(center, inner_r * ratio, i))
 	_radar_now.polygon = pts
 
-	# 按钮状态：顶到上限的按钮变琥珀色
+	# 按钮状态：顶到上限的按钮图标变琥珀色（玻璃底保持中性，只有图标染色）
 	for i in _star_buttons.size():
 		var btn: Button = _star_buttons[i]
 		var lv: float = float(_skills[SKILL_KEYS[i]])
 		var capped := lv >= float(cap)
-		btn.modulate = COLOR_AMBER if capped else Color.WHITE
+		btn.modulate = Color.WHITE
+		if i < _star_icons.size() and _star_icons[i] != null:
+			var icon: TextureRect = _star_icons[i]
+			icon.modulate = COLOR_AMBER if capped else COLOR_PALE
 
 
 func _refresh_chat_page() -> void:

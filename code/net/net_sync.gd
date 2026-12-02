@@ -511,6 +511,17 @@ func self_state() -> Dictionary:
 	return {} if _api == null else _api.self_state
 
 
+## v1.12：当前用户昵称（账号名，登录后由 GameApi.user_name 填充；未登录返回空串）。
+## HUD 左上角昵称显示用；world_base 每 0.1s 拉一次（set_user_name 幂等，开销可忽略）。
+func user_name() -> String:
+	if _api == null:
+		return ""
+	var name := str(_api.user_name).strip_edges()
+	if name == "":
+		name = str(_api.player_name).strip_edges()
+	return name
+
+
 ## 本机是否红名（§12，取 state 响应的 `red`）。HUD 徽标用。
 func self_red() -> bool:
 	return bool(self_state().get("red", false))

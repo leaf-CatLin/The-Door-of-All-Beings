@@ -16,6 +16,9 @@ extends CanvasLayer
 ##   Flash —— 传统的整体白闪（现在是按 R 复位时闪一下）；
 ##   Wipe  —— 穿界过场：用 white_wipe.gdshader 让白色从画面中心向四周铺开。
 
+## 本地账号（离线兜底昵称）：进世界后由 world_base 喂服务端 user_name 覆盖。
+const AccountStore = preload("res://code/StartCreen/account_store.gd")
+
 ## 八个方位名，从正北开始顺时针。正北 = -Z。
 const COMPASS_NAMES := ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
 
@@ -54,11 +57,11 @@ var _hint_shown := false
 
 ## 常驻状态栏：严格复刻 HTML #status（HTML 里它位于 #stage 卡内、随卡缩放）。
 ## Godot 屏上 **同一时刻只有一处** #status：
-##   * E 面板关：屏幕左上条显示（头像 + 四条 + LV，hud.gd 构建）；
+##   * E 面板关：屏幕左上条显示（昵称 + 四条 + LV，hud.gd 构建）；
 ##   * E 面板开：屏幕左上条隐藏，卡内完整 #status（attach_card_status 注入面板）
 ##     接管显示，数值同源（都走 set_life）。
 var _life_root: Control
-var _life_panel: Control          ## 屏幕左上 #status 横排容器（头像 + 四条 + LV，HTML 原样）
+var _life_panel: Control          ## 屏幕左上 #status 横排容器（昵称 + 四条 + LV，HTML 原样）
 var _ui_open := false             ## E 面板是否打开（开 → 左上条隐藏、卡内条接管）
 var _bar_stamina: Dictionary      ## {root, fill} —— 体力
 var _bar_mana: Dictionary         ## 技能蓝
@@ -75,11 +78,9 @@ var _toast_tween: Tween
 
 ## 数字图标的缓存：key = "0".."9" -> Texture2D
 const NUM_DIR := "res://assets/icons/nums/"
-const HUD_ICON_DIR := "res://assets/icons/buttons/hud/"
 static var _num_cache: Dictionary = {}
-static var _hud_icon_cache: Dictionary = {}
 
-## 卡片内完整状态条（头像 + 四条 + LV）：由 world_base 装配面板后调用
+## 卡片内完整状态条（昵称 + 四条 + LV）：由 world_base 装配面板后调用
 ## attach_card_status() 注入。数据与左上精简条同源（set_life 一起刷）。
 var _card_stamina: Dictionary = {}
 var _card_mana: Dictionary = {}
@@ -87,6 +88,12 @@ var _card_hp: Dictionary = {}
 var _card_spirit: Dictionary = {}
 var _card_digits: HBoxContainer
 var _last_life: Dictionary = {}    ## 最近一次 set_life 参数缓存，attach_card_status 时重放，保证两处条瞬间同源
+## 昵称标签（屏幕左上精简条用；卡内状态条由 attach_card_status 另建并共享 _nickname 文本）。
+var _nickname_label: Label
+## 卡内状态条的昵称标签（面板开时接管显示，数据同一份）。
+var _card_nickname_label: Label
+## 当前昵称（左上条与卡内状态条共用同一份；set_user_name 幂等更新）。
+var _nickname := ""
 
 
 func _ready() -> void:
@@ -102,13 +109,17 @@ func _ready() -> void:
 	# v1.7：首帧就用 HTML 原型的 DEFAULTS 显示角色信息（离线 / 未连服务器也能看到），
 	# 等服务端 state 来了再由 world_base 覆盖成真实数值。
 	_set_life_defaults()
+	# v1.12：昵称先用本地账号兜底（进世界后 world_base 每 0.1s 喂服务端 user_name 覆盖）。
+	var account := AccountStore.read_account()
+	if not account.is_empty():
+		set_user_name(str(account.get("UserName", "")))
 
 
 ## 运行时构建常驻状态栏与中央死亡提示（不改 .tscn，避免和现有布局打架）。
 ##
 ## v1.11：**严格复刻 HTML #status**（reference/ui/hud_demo.html）：
-##   * 屏上仅一处 #status：面板关 → 左上条（(22,20)，头像 74×74 金色径向渐变圆 +
-##     ren 图标 62% 居中）；面板开 → 左上条隐藏、卡内条接管（同一份数据）。
+##   * 屏上仅一处 #status：面板关 → 左上条（(22,20)，昵称 16px + 四条 + LV）；
+##     面板开 → 左上条隐藏、卡内条接管（同一份数据）。
 ##   * 四条进度条：210 / 192 / 174 / 156 宽、11 高、圆角 6、gap 6；
 ##   * LV 标签 13px + 等级数字图标 27 高。
 func _build_life_ui() -> void:
@@ -118,7 +129,7 @@ func _build_life_ui() -> void:
 	_life_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_life_root)
 
-	# #status：左上 (22, 20)，横排 = 头像 + 条列（HTML 原样：头像常驻）。
+	# #status：左上 (22, 20)，横排 = 昵称 + 条列（HTML 原样；v1.12 去头像，昵称放条上面）。
 	var status := HBoxContainer.new()
 	status.name = "Status"
 	status.position = Vector2(22.0, 20.0)
@@ -128,12 +139,7 @@ func _build_life_ui() -> void:
 	_life_panel = status
 	_life_root.add_child(status)
 
-	# #avatar：74×74 圆 + 金色径向渐变 + 2px 白边 + 外圈 3px 绿晕 + ren 图标 62% 居中
-	# （HTML #status 第一项；与面板内 attach_card_status 的头像共用 _make_avatar）
-	var avatar := _make_avatar()
-	status.add_child(avatar)
-
-	# #bars：左侧一列（体力 / 技能蓝 / 血量 / 灵力），HTML 原宽 210/192/174/156
+	# #bars：左侧一列（昵称在最上 + 体力 / 技能蓝 / 血量 / 灵力），HTML 原宽 210/192/174/156
 	var bars := VBoxContainer.new()
 	bars.name = "Bars"
 	bars.add_theme_constant_override("separation", 6)
@@ -144,6 +150,18 @@ func _build_life_ui() -> void:
 	bars_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bars_pad.add_child(bars)
 	status.add_child(bars_pad)
+
+	# #nickname：当前用户昵称，4 条进度条正上方（v1.12 删除头像后改为显示昵称）。
+	# 样式对齐 LV 标签：13px 淡色 + 深色描边（昵称可含字母数字，稍加字号让可读性更好）。
+	_nickname_label = Label.new()
+	_nickname_label.name = "Nickname"
+	_nickname_label.text = ""
+	_nickname_label.add_theme_font_size_override("font_size", 16)
+	_nickname_label.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.95))
+	_nickname_label.add_theme_constant_override("outline_size", 3)
+	_nickname_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
+	_nickname_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bars.add_child(_nickname_label)
 
 	_bar_stamina = _make_bar("Stamina", 210.0, Color(0.498, 0.682, 0.424),
 		Color(0.784, 0.902, 0.690))
@@ -322,84 +340,6 @@ func _bar_transition_sec() -> float:
 	return BAR_TRANSITION
 
 
-## 加载 HUD 图标（buttons/hud 下），带缓存。
-func _load_hud_icon(rel_path: String) -> Texture2D:
-	if _hud_icon_cache.has(rel_path):
-		return _hud_icon_cache[rel_path]
-	var path := HUD_ICON_DIR + rel_path + ".svg"
-	var tex: Texture2D = null
-	if ResourceLoader.exists(path):
-		tex = load(path) as Texture2D
-	_hud_icon_cache[rel_path] = tex
-	return tex
-
-
-## HTML #avatar：74×74 金色径向渐变圆 + 2px 白边 + 外圈 3px 绿晕 + ren 图标 62% 居中。
-## 屏幕左上条与卡内状态条共用，保证两处头像 1:1 一致。
-##
-## 结构（Godot 无原生圆角裁剪 / StyleBoxFlat 不支持纹理）：
-##   底 Panel  —— 透明底 + 2px 白边(.72) + 3px 绿晕（圆形：corner 9999），负责描边与外圈光晕；
-##   渐变层    —— 全幅 TextureRect：GradientTexture2D 径向渐变 + circle_mask 圆形裁剪；
-##   ren 图标  —— 62%（±14px）居中、opacity .82。
-func _make_avatar() -> Panel:
-	var avatar := Panel.new()
-	avatar.name = "Avatar"
-	avatar.custom_minimum_size = Vector2(74, 74)
-	avatar.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	# 底：透明 + 圆 + 白边 + 绿晕（StyleBoxFlat 只承担描边与阴影，不画纹理）
-	var base_style := StyleBoxFlat.new()
-	base_style.bg_color = Color(0, 0, 0, 0)
-	base_style.border_color = Color(1, 1, 1, 0.72)
-	base_style.set_border_width_all(2)
-	base_style.set_corner_radius_all(9999)
-	base_style.shadow_color = Color(0.651, 0.769, 0.580, 0.28)   # 0 0 0 3px 绿圈
-	base_style.shadow_size = 3
-	base_style.shadow_offset = Vector2(0, 0)
-	avatar.add_theme_stylebox_override("panel", base_style)
-
-	# 渐变层：radial-gradient(circle at 36% 30%, #fbf39b, #ffcf6f 58%, #c99a3e)
-	var grad_tex := GradientTexture2D.new()
-	var av_grad := Gradient.new()
-	av_grad.offsets = PackedFloat32Array([0.0, 0.58, 1.0])
-	av_grad.colors = PackedColorArray([Color("#fbf39b"), Color("#ffcf6f"), Color("#c99a3e")])
-	grad_tex.gradient = av_grad
-	grad_tex.fill = GradientTexture2D.FILL_RADIAL
-	grad_tex.fill_from = Vector2(0.36, 0.30)
-	grad_tex.fill_to = Vector2(1.0, 1.0)   # 最远角，对应 HTML circle 无半径 → farthest-corner
-	grad_tex.width = 148
-	grad_tex.height = 148
-	var grad_layer := TextureRect.new()
-	grad_layer.name = "Grad"
-	grad_layer.texture = grad_tex
-	grad_layer.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	grad_layer.stretch_mode = TextureRect.STRETCH_SCALE
-	grad_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	grad_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var circle_mat := ShaderMaterial.new()
-	circle_mat.shader = load("res://shaders/circle_mask.gdshader")
-	grad_layer.material = circle_mat
-	avatar.add_child(grad_layer)
-
-	# ren 图标：62% 居中、opacity .82
-	var ren_tex := _load_hud_icon("counter/ren")
-	if ren_tex != null:
-		var ren_img := TextureRect.new()
-		ren_img.texture = ren_tex
-		ren_img.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		ren_img.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		ren_img.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		ren_img.offset_left = 14.0
-		ren_img.offset_right = -14.0
-		ren_img.offset_top = 14.0
-		ren_img.offset_bottom = -14.0
-		ren_img.modulate = Color(1, 1, 1, 0.82)
-		ren_img.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		avatar.add_child(ren_img)
-	return avatar
-
-
 ## 加载数字图标（nums/0..9.svg），带缓存。
 func _load_num_icon(digit: String) -> Texture2D:
 	if _num_cache.has(digit):
@@ -557,10 +497,10 @@ func set_life(
 		_death_label.visible = false
 
 
-## HTML #status 的唯一性是关键：它只存在于 #stage 卡内（带头像、随卡缩放）。
+## HTML #status 的唯一性是关键：它只存在于 #stage 卡内（带昵称与四条、随卡缩放）。
 ## Godot 面板开 → 屏幕左上条隐藏，卡内完整 #status（attach_card_status）接管；
-## 面板关 → 卡消失，屏幕左上条显示（带头像，等效 HTML #status 的视觉）。
-## 任何时刻**只显示一处** #status，避免两处头像重复。
+## 面板关 → 卡消失，屏幕左上条显示（等效 HTML #status 的视觉）。
+## 任何时刻**只显示一处** #status，避免两处状态条重复。
 func set_panel_open(open_now: bool) -> void:
 	_ui_open = open_now
 	if _life_panel != null:
@@ -568,22 +508,18 @@ func set_panel_open(open_now: bool) -> void:
 
 
 ## v1.8：把卡片内完整状态条挂到面板内容根上（world_base 装配好面板后调用一次）。
-## 左上角精简条（四条 + LV）与卡片内完整条（头像 + 四条 + LV）共用 set_life 的数据源，
-## 避免两处数值不同步。
+## 左上角精简条（昵称 + 四条 + LV）与卡片内完整条（昵称 + 四条 + LV）共用
+## set_life / set_user_name 的数据源，避免两处数值不同步。
 func attach_card_status(host: Control) -> void:
 	if host == null or _life_panel == null:
 		return
-	# 复用左上角状态条的构建骨架：头像显示 + 四条 + LV，挂到卡片根上
+	# 复用左上角状态条的构建骨架：昵称 + 四条 + LV，挂到卡片根上
 	var status := HBoxContainer.new()
 	status.name = "CardStatus"
 	status.position = Vector2(22.0, 20.0)
 	status.add_theme_constant_override("separation", 12)
 	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(status)
-
-	# 头像：完整版里显示（HTML #avatar：74×74 金色径向渐变圆 + ren 图标 62% 居中）
-	var avatar := _make_avatar()
-	status.add_child(avatar)
 
 	var bars := VBoxContainer.new()
 	bars.add_theme_constant_override("separation", 6)
@@ -593,6 +529,18 @@ func attach_card_status(host: Control) -> void:
 	bars_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bars_pad.add_child(bars)
 	status.add_child(bars_pad)
+
+	# 卡内昵称：4 条进度条正上方（与左上精简条同一份文本，set_user_name 一起刷）
+	_card_nickname_label = Label.new()
+	_card_nickname_label.name = "CardNickname"
+	_card_nickname_label.text = _nickname
+	_card_nickname_label.add_theme_font_size_override("font_size", 16)
+	_card_nickname_label.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.95))
+	_card_nickname_label.add_theme_constant_override("outline_size", 3)
+	_card_nickname_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
+	_card_nickname_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_nickname_label.visible = _nickname != ""
+	bars.add_child(_card_nickname_label)
 
 	_card_stamina = _make_bar("Stamina", 210.0, Color(0.498, 0.682, 0.424),
 		Color(0.784, 0.902, 0.690))
@@ -700,6 +648,21 @@ func set_red(value: bool) -> void:
 	if value and _life_panel != null:
 		# 红名不改显隐：面板开/关由 set_panel_open 统一控制（任何时候只显一处 #status）
 		_life_panel.visible = not _ui_open
+
+
+## v1.12：设置当前用户昵称（显示在 4 条进度条正上方）。world_base 每 0.1 秒喂一次，幂等：
+## 值没变就什么都不做（避免每帧重建 Label）。面板开时卡内状态条接管显示，文本同一份。
+func set_user_name(name: String) -> void:
+	var clean := name.strip_edges()
+	if clean == _nickname:
+		return
+	_nickname = clean
+	if _nickname_label != null:
+		_nickname_label.text = clean
+		_nickname_label.visible = clean != ""
+	if _card_nickname_label != null:
+		_card_nickname_label.text = clean
+		_card_nickname_label.visible = clean != ""
 
 
 ## 弹一条战斗短提示（命中 / 未命中 / 复活）。good=false 用告警色，其余用正常色。
