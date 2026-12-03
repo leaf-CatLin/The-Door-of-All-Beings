@@ -104,6 +104,8 @@ var _nickname := ""
 var _html_hud: RefCounted = null
 ## 最近一次下发给 HTML 的完整状态，避免 0.1s tick 反复拼 JSON 做无用功。
 var _html_state: Dictionary = {}
+## 当前打开的卡片页（"" = 卡片关着）。用于「再点同一个按钮 = 收起」。
+var _hud_page := ""
 
 
 func _ready() -> void:
@@ -142,18 +144,25 @@ func _attach_html_hud() -> void:
 		_life_root.visible = false
 
 
-## HTML HUD 按钮点击回调（由 hud_webview.gd 的 ipc_message 分发过来）。
-## id 来自 HTML 的 data-page：help / bag / quest / setting / chat / friends / map / skill / -。
+## HTML HUD 菜单点击回调（由 hud_webview.gd 的 ipc_message 分发过来）。
+## id 来自 HTML 的 data-page：help / bag / quest / setting / chat / friends / map / skill / -
+##
+## 语义对齐原型的 openPage：点同一个按钮 = 收起，点「退出」= 收起。
 func on_hud_action(id: String, label: String) -> void:
-	match id:
-		"-":
-			# 「退出」按钮：交给 world_base 决定是回主菜单还是退游戏
-			print("[HUD] 点击退出")
-		"":
-			pass
-		_:
-			print("[HUD] 点击菜单: %s (page=%s)" % [label, id])
-	# 面板菜单的打开逻辑后续接到实际面板系统；先保证点击事件能到 GDScript。
+	if id == "" or id == "-":
+		# 退出 / 无页面：收起卡片
+		if _html_hud != null:
+			_html_hud.call("push_card", false, "")
+		return
+	# 再点同一个页面 = 收起
+	if id == _hud_page and _ui_open:
+		_hud_page = ""
+		if _html_hud != null:
+			_html_hud.call("push_card", false, "")
+		return
+	_hud_page = id
+	if _html_hud != null:
+		_html_hud.call("push_card", true, id)
 
 
 ## 运行时构建常驻状态栏与中央死亡提示（不改 .tscn，避免和现有布局打架）。
@@ -557,14 +566,18 @@ func _push_html_state(patch: Dictionary) -> void:
 	_html_hud.call("push_state", _html_state)
 
 
-## HTML #status 的唯一性：面板开 → HTML 显示全屏遮罩接管鼠标，状态条移到遮罩之上；
-## 面板关 → 遮罩收起，回到常驻层。Godot 控件版用 _life_panel 的显隐表达同一语义。
+## E 面板开关。
+## HTML 模式（USE_HTML_HUD）：弹出居中的毛玻璃卡片（CSS backdrop-filter 真模糊，
+## Godot 的 StyleBoxFlat 做不到）。Godot 控件版面板由 world_base 控制显隐，
+## 这里只负责把「开/关」同步给 HTML，并让左上状态条让位。
 func set_panel_open(open_now: bool) -> void:
 	_ui_open = open_now
+	if not open_now:
+		_hud_page = ""
 	if _life_panel != null:
 		_life_panel.visible = not open_now
 	if _html_hud != null:
-		_html_hud.call("push_panel", "bag" if open_now else "")
+		_html_hud.call("push_card", open_now, _hud_page)
 
 
 ## v1.8：把卡片内完整状态条挂到面板内容根上（world_base 装配好面板后调用一次）。

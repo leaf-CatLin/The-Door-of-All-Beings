@@ -1,11 +1,19 @@
 # HUD（HTML 层）
 
-游戏常驻视觉层（左上昵称 + 体力 / 技能蓝 / 血量 / 灵力四条 + LV、右侧竖排菜单、
-左下横排菜单）由 **HTML + CSS** 渲染，通过 [godot_wry](https://github.com/doceazedo/godot_wry)
-的 `WebView` 节点以 **OS 级原生覆盖层**叠在游戏画面之上。
+游戏界面全部由 **HTML + CSS** 渲染，通过 [godot_wry](https://github.com/doceazedo/godot_wry)
+的 `WebView` 节点以 **OS 级原生覆盖层**叠在游戏画面之上。分两层：
 
-改成 HTML 的原因：Godot 的容器布局（HBox/VBox + 主题覆盖 + 字体度量）不是浏览器盒模型，
-逐像素对齐极其困难；CSS 可以在浏览器里直接调，改一像素 = 改一个数字，不用重启游戏。
+| 层 | 内容 | 何时显示 |
+| --- | --- | --- |
+| 常驻 HUD | 左上昵称 + 体力/技能蓝/血量/灵力四条 + LV、右侧竖排菜单、左下横排菜单 | 一直显示 |
+| 毛玻璃卡片 `#card` | 技能雷达页 / 地图 / 好友 / 背包 / 任务 / 聊天 / 帮助 / 设置 | 按 **E** 唤出，居中占窗口 70% |
+
+改成 HTML 的原因有两条，都是 Godot 做不到或做不好的：
+
+1. **对齐**：Godot 的容器布局（HBox/VBox + 主题覆盖 + 字体度量）不是浏览器盒模型，
+   逐像素调不准；CSS 可以在浏览器里直接改，改一像素 = 改一个数字，不用重启游戏。
+2. **真毛玻璃**：`backdrop-filter: blur(16px)` 能真正模糊卡片背后的 3D 场景。
+   Godot 的 `StyleBoxFlat` 只有半透明填充，没有背景模糊——旧版只能拿深色近似。
 
 ---
 
@@ -13,7 +21,7 @@
 
 `addons/godot_wry/` **不在版本库里**（约 23MB，含三平台原生二进制与官方示例）。
 新克隆本项目后，**不做这一步则 HTML HUD 不会出现**——`hud.gd` 检测不到 `WebView` 类，
-会自动降级回旧的 Godot 控件版状态条（能玩，但没有菜单坞、样式也不一致）。
+会自动降级回旧的 Godot 控件版状态条（能玩，但没有菜单坞和毛玻璃卡片）。
 
 ### 安装步骤（一次性，约 1 分钟）
 
@@ -69,55 +77,65 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `hud.html` | HUD 全部视觉：结构 + 内联 CSS + 内联 JS 桥接。图标以 base64 SVG 内嵌，**无外部依赖，可离线**。双击可在浏览器里直接调样式。 |
-| `../code/outer/hud_webview.gd` | GDScript 侧桥接类：创建 WebView、下发状态、接收点击。 |
+| `hud.html` | 全部界面：常驻 HUD + 8 个卡片页 + 内联 CSS + 内联 JS 桥接。图标以 base64 SVG 内嵌，**无外部依赖，可离线**。双击可在浏览器里直接调样式。 |
+| `../code/outer/hud_webview.gd` | GDScript 侧桥接类：创建 WebView、下发状态/列表/聊天、接收点击。 |
 | `../code/outer/hud.gd` | HUD 主体。保留原有一切接口（`set_life` / `set_user_name` / `set_red` / `set_panel_open` / `show_toast`），内部把数据同时喂给 HTML 层。 |
 
 ---
 
 ## 通信协议
 
-双向都走 JSON 字符串，两个方向各有一条通道。
+双向都走 JSON 字符串。
 
 ### GDScript → HTML
 
-用 `WebView.eval()` 调页面里的 `window.hud.dispatch(...)`：
+用 `WebView.eval()` 调页面里的 `window.hud.dispatch(...)`。`hud_webview.gd` 已封装成几个方法：
 
-```gdscript
-web.call("eval", "window.hud.dispatch(%s);" % JSON.stringify({
-    "action": "set_state",
-    "state": {"nickname": "玩家", "hp": 82.0, "mana": 41.0, "level": 3, "red": false},
-}))
-```
-
-| action | 载荷 | 效果 |
-| --- | --- | --- |
-| `set_state` | `state: {nickname:String, stamina/mana/hp/spirit:Number(0-100), level:int, red:bool}` | 刷状态条与昵称 |
-| `set_panel` | `name: String`（`""` = 全关） | 打开面板：显示全屏遮罩，接管鼠标与键盘 |
+| 方法 | 作用 |
+| --- | --- |
+| `push_state(state)` | 刷昵称 + 四条进度条 + 等级。`state` 支持 `nickname` / `stamina` / `mana` / `hp` / `spirit`（均为 0-100 百分比）/ `level` / `red` |
+| `push_card(open, page)` | 开关毛玻璃卡片。`page` = `skill`/`map`/`friends`/`bag`/`quest`/`chat`/`help`/`setting`，空字符串 = 关闭 |
+| `push_list(kind, groups)` | 下发列表数据（好友 / 背包 / 任务）。`groups` 形如 `[{"title":"在线","rows":[{"name":"小黑","sub":"巨树之森","online":true}]}]` |
+| `push_chat(who, text, mine)` | 追加一条聊天消息 |
 
 ### HTML → GDScript
 
 页面里 `ipc.postMessage(JSON.stringify({...}))`，GDScript 侧收 `ipc_message` 信号：
 
-```gdscript
-func _on_ipc_message(message: String) -> void:
-    var d: Dictionary = JSON.parse_string(message)
-    match d.get("type", ""):
-        "hud_ready":  ...   # 页面加载完成，可以开始下发状态
-        "hud_action": ...   # 点菜单：d.id = help/bag/quest/..., d.name = 中文名
-```
+| type | 载荷 | 含义 |
+| --- | --- | --- |
+| `hud_ready` | `w`, `h`, `dpr` | 页面加载完成，可以开始下发 |
+| `hud_action` | `id`（页面 key）、`name`（中文名） | 点了 dock 菜单 |
+| `hud_chat` | `text` | 聊天框里按了回车 / 点发送 |
 
-`hud_webview.gd` 已封装好这些，宿主只需实现 `on_hud_action(id, label)`。
+`hud_webview.gd` 已封装，宿主只需实现 `on_hud_action(id, label)`。
+
+---
+
+## E 键与卡片
+
+- E 键由 `world_base.toggle_panel()` 处理。HTML 模式下面板不再实例化 Godot 的
+  `character_panel.tscn`，而是翻转 `_panel_open_html` 并调 `hud.set_panel_open()`，
+  后者转成 `push_card()` 下发到页面。
+- 卡片打开时 `world_base` 把鼠标切到 `MOUSE_MODE_VISIBLE`（要能点按钮），
+  关闭时恢复 `MOUSE_MODE_CAPTURED`（回到第一人称视角）。
+- 点 dock 上同一个菜单按钮两次 = 收起；点「退出」= 收起。
 
 ---
 
 ## 修改 HUD 的正确姿势
 
 1. **先在浏览器里调**：直接双击 `game/ui/hud.html` 打开。想看到真实数据，
-   在控制台执行 `window.hud.dispatch({action:'set_state', state:{nickname:'测试', hp:80, stamina:60, mana:40, spirit:50, level:12}})`。
+   在控制台执行：
+   ```js
+   HUD.state.spiritTotal = 378;      // 灵力（自动换算等级）
+   HUD.set('hp', 55);                // 改血量
+   HUD.openPage('skill');            // 打开技能页
+   ```
 2. **再进游戏验证**：改完刷新游戏即可（WebView 每次启动重新加载页面）。
 
-不要为了对齐去改 `hud.gd` 里的 Godot 控件坐标——那是降级用的旧版，不是主路径。
+不要为了对齐去改 `character_panel.gd` / `hud.gd` 里的 Godot 控件坐标——
+那套是降级用的旧版，不是主路径。
 
 ### 三条实现约束（踩过的坑，改代码前必读）
 

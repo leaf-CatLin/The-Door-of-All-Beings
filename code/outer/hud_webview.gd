@@ -84,11 +84,33 @@ func push_state(state: Dictionary) -> void:
 	web.call("eval", "window.hud && window.hud.dispatch(%s);" % js_payload)
 
 
-## 单独下发面板开关（'' = 全关）。面板打开时 HTML 侧会显示全屏遮罩吞掉鼠标。
-func push_panel(name: String) -> void:
+## 卡片开关（E 键唤出的毛玻璃卡片）。page 为空 = 关闭，否则打开并落到该页。
+## page 取值：skill / map / friends / bag / quest / chat / help / setting
+func push_card(open_now: bool, page: String = "") -> void:
 	if web == null or not _page_ready:
 		return
-	web.call("eval", "window.hud && window.hud.setPanel(%s);" % JSON.stringify(name))
+	var js := "window.hud && window.hud.setCard(%s, %s);" % [
+		"true" if open_now else "false", JSON.stringify(page)]
+	web.call("eval", js)
+
+
+## 列表数据下行（好友 / 背包 / 任务）。
+## groups 形如 [{ "title": "在线", "rows": [{"name":"小黑","sub":"巨树之森","online":true}] }]
+func push_list(kind: String, groups: Array) -> void:
+	if web == null or not _page_ready:
+		return
+	var js := "window.hud && window.hud.setList(%s, %s);" % [
+		JSON.stringify(kind), JSON.stringify(groups)]
+	web.call("eval", js)
+
+
+## 追加一条聊天消息（who=说话人，mine=是否自己发的）。
+func push_chat(who: String, text: String, mine: bool = false) -> void:
+	if web == null or not _page_ready:
+		return
+	var js := "window.hud && window.hud.pushChat(%s, %s, %s);" % [
+		JSON.stringify(who), JSON.stringify(text), "true" if mine else "false"]
+	web.call("eval", js)
 
 
 ## 释放 WebView（切场景 / 退出时调用，避免原生窗口泄漏）。
