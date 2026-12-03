@@ -186,3 +186,8 @@ cython_debug/
 
 # 资源目录（图片 / 字体等二进制媒体）：不入版本库，母本存工作区根部的独立 /assets 仓库
 /assets/
+
+# 第三方 GDExtension 插件（godot_wry，约 23MB 含原生二进制 + 官方示例）：
+# 不入版本库。它是 HUD 的硬依赖 —— 缺了它 WebView 类不存在，HTML HUD 会自动
+# 降级回 Godot 控件版。安装方法见 ui/README.md（一次性操作）。
+/addons/godot_wry/

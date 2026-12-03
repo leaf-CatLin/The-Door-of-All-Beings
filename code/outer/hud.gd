@@ -19,6 +19,11 @@ extends CanvasLayer
 ## 本地账号（离线兜底昵称）：进世界后由 world_base 喂服务端 user_name 覆盖。
 const AccountStore = preload("res://code/StartCreen/account_store.gd")
 
+## v1.13：常驻视觉层改由 HTML（godot_wry WebView）渲染。
+## true  → 用 game/ui/hud.html（CSS 布局，浏览器里可调，避免 Godot 容器对齐问题）
+## false → 回退到旧的 Godot 控件版状态条（保留一套可对比 / 出问题可秒切）
+const USE_HTML_HUD := true
+
 ## 八个方位名，从正北开始顺时针。正北 = -Z。
 const COMPASS_NAMES := ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
 
@@ -95,6 +100,11 @@ var _card_nickname_label: Label
 ## 当前昵称（左上条与卡内状态条共用同一份；set_user_name 幂等更新）。
 var _nickname := ""
 
+## v1.13：HTML HUD 的桥接对象（hud_webview.gd）。为 null 表示走旧 Godot 控件版。
+var _html_hud: RefCounted = null
+## 最近一次下发给 HTML 的完整状态，避免 0.1s tick 反复拼 JSON 做无用功。
+var _html_state: Dictionary = {}
+
 
 func _ready() -> void:
 	_flash.color = Color(1.0, 1.0, 1.0, 0.0)
@@ -106,6 +116,10 @@ func _ready() -> void:
 	_hint_shown = false
 	_apply_hint()
 	_build_life_ui()
+	# v1.13：常驻视觉层改用 HTML（godot_wry WebView）。挂载成功后把旧的 Godot
+	# 控件版状态条藏起来（保留节点，USE_HTML_HUD=false 时可秒切回来对比）。
+	if USE_HTML_HUD:
+		_attach_html_hud()
 	# v1.7：首帧就用 HTML 原型的 DEFAULTS 显示角色信息（离线 / 未连服务器也能看到），
 	# 等服务端 state 来了再由 world_base 覆盖成真实数值。
 	_set_life_defaults()
@@ -113,6 +127,33 @@ func _ready() -> void:
 	var account := AccountStore.read_account()
 	if not account.is_empty():
 		set_user_name(str(account.get("UserName", "")))
+
+
+## 挂载 HTML HUD（game/ui/hud.html）。失败则保持 Godot 控件版不变（自动降级）。
+func _attach_html_hud() -> void:
+	var bridge := preload("res://code/outer/hud_webview.gd").new()
+	if not bridge.attach(self, self):
+		push_warning("[HUD] HTML HUD 挂载失败，回退到 Godot 控件版")
+		return
+	_html_hud = bridge
+	# WebView 是原生覆盖层，不需要也不应参与 Godot 的控件层级；
+	# 旧的 Godot 状态条随即隐藏，避免与 HTML 版重复显示。
+	if _life_root != null:
+		_life_root.visible = false
+
+
+## HTML HUD 按钮点击回调（由 hud_webview.gd 的 ipc_message 分发过来）。
+## id 来自 HTML 的 data-page：help / bag / quest / setting / chat / friends / map / skill / -。
+func on_hud_action(id: String, label: String) -> void:
+	match id:
+		"-":
+			# 「退出」按钮：交给 world_base 决定是回主菜单还是退游戏
+			print("[HUD] 点击退出")
+		"":
+			pass
+		_:
+			print("[HUD] 点击菜单: %s (page=%s)" % [label, id])
+	# 面板菜单的打开逻辑后续接到实际面板系统；先保证点击事件能到 GDScript。
 
 
 ## 运行时构建常驻状态栏与中央死亡提示（不改 .tscn，避免和现有布局打架）。
@@ -472,6 +513,17 @@ func set_life(
 	var need := float(maxi(level + 1, 1))
 	_set_bar_ratio(_bar_spirit, clampf(fmod(maxf(spirit, 0.0), need) / need, 0.0, 1.0))
 
+	# v1.13：把同一份数值下发给 HTML HUD（百分比口径与 Godot 控件版一致）。
+	# 体力 / 技能蓝无权威数据时沿用上面的占位（0.64 / 0.41），保证两版显示一致。
+	var html_state := {
+		"stamina": (stamina / stamina_max * 100.0) if stamina_max > 0.0 else 64.0,
+		"mana": (mana / mana_max * 100.0) if mana_max > 0.0 else 41.0,
+		"hp": hp / hp_cap * 100.0,
+		"spirit": clampf(fmod(maxf(spirit, 0.0), need) / need, 0.0, 1.0) * 100.0,
+		"level": level,
+	}
+	_push_html_state(html_state)
+
 	_set_level_digits(level)
 	# v1.8：卡片内状态条与左上精简条同源刷新
 	if _card_hp != {}:
@@ -497,14 +549,22 @@ func set_life(
 		_death_label.visible = false
 
 
-## HTML #status 的唯一性是关键：它只存在于 #stage 卡内（带昵称与四条、随卡缩放）。
-## Godot 面板开 → 屏幕左上条隐藏，卡内完整 #status（attach_card_status）接管；
-## 面板关 → 卡消失，屏幕左上条显示（等效 HTML #status 的视觉）。
-## 任何时刻**只显示一处** #status，避免两处状态条重复。
+## 把一段状态合并进 HTML HUD 的缓存面板并下发（幂等：值没变不重复 eval）。
+func _push_html_state(patch: Dictionary) -> void:
+	if _html_hud == null:
+		return
+	_html_state.merge(patch, true)
+	_html_hud.call("push_state", _html_state)
+
+
+## HTML #status 的唯一性：面板开 → HTML 显示全屏遮罩接管鼠标，状态条移到遮罩之上；
+## 面板关 → 遮罩收起，回到常驻层。Godot 控件版用 _life_panel 的显隐表达同一语义。
 func set_panel_open(open_now: bool) -> void:
 	_ui_open = open_now
 	if _life_panel != null:
 		_life_panel.visible = not open_now
+	if _html_hud != null:
+		_html_hud.call("push_panel", "bag" if open_now else "")
 
 
 ## v1.8：把卡片内完整状态条挂到面板内容根上（world_base 装配好面板后调用一次）。
@@ -598,6 +658,13 @@ func _set_life_defaults() -> void:
 	set_life(82.0, 100.0, 0.0, 0, 0, 0, 0.0, 0.0, 64.0, 100.0, 41.0, 100.0)
 
 
+## 退出时释放 WebView 的原生窗口（godot_wry 是 OS 级子窗口，不主动销毁会残留在桌面上）。
+func _exit_tree() -> void:
+	if _html_hud != null:
+		_html_hud.call("detach")
+		_html_hud = null
+
+
 ## 把一串字符（可含逗号）渲染成一排数字图标，高度统一。
 func _set_digit_icons(row: HBoxContainer, text: String, height: float) -> void:
 	for child in row.get_children():
@@ -648,6 +715,7 @@ func set_red(value: bool) -> void:
 	if value and _life_panel != null:
 		# 红名不改显隐：面板开/关由 set_panel_open 统一控制（任何时候只显一处 #status）
 		_life_panel.visible = not _ui_open
+	_push_html_state({"red": value})
 
 
 ## v1.12：设置当前用户昵称（显示在 4 条进度条正上方）。world_base 每 0.1 秒喂一次，幂等：
@@ -663,6 +731,7 @@ func set_user_name(name: String) -> void:
 	if _card_nickname_label != null:
 		_card_nickname_label.text = clean
 		_card_nickname_label.visible = clean != ""
+	_push_html_state({"nickname": clean})
 
 
 ## 弹一条战斗短提示（命中 / 未命中 / 复活）。good=false 用告警色，其余用正常色。
