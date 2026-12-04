@@ -186,3 +186,7 @@ cython_debug/
 
 # 资源目录（图片 / 字体等二进制媒体）：不入版本库，母本存工作区根部的独立 /assets 仓库
 /assets/
+
+# godot_wry WebView 插件（HTML 分支临时引入的二进制，不入库）
+/addons/
+
