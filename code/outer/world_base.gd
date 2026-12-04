@@ -19,7 +19,7 @@ const TELEPORT_COOLDOWN := 1.2
 ## 掉到这个高度以下就送回本界落点。
 const FALL_LIMIT := -40.0
 
-const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   Q 复活濒死者   ·   E 角色面板   ·   走近光柱进入门内世界（单向）   ·   Esc 释放鼠标   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
+const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   Q 复活濒死者   ·   E / Esc 角色面板   ·   走近光柱进入门内世界（单向）   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
 ## 触屏平台的提示文案（与键鼠不同源，没有 Esc / F3 / H 这些键盘操作）。
 const HINT_TEXT_TOUCH := "左侧拖动移动（推到底疾行）　·　右侧拖动转向　·　右下跳跃　·   轻点屏幕 攻击　·　走近光柱入门（单向）"
 
@@ -111,15 +111,6 @@ func _on_combat_message(text: String, good: bool) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
-		# 面板开着时 Esc 只关面板，不释放鼠标（避免「关面板 = 丢视角」）
-		if _panel != null and _panel.has_method("is_open") and bool(_panel.call("is_open")):
-			toggle_panel()
-		else:
-			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		get_viewport().set_input_as_handled()
-		return
-
 	if event is InputEventMouseButton:
 		# 触屏平台不做鼠标捕获（触摸会被模拟成鼠标点击，误触发捕获）。
 		if _touch == null:
@@ -144,8 +135,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			_try_revive()
 			get_viewport().set_input_as_handled()
 			return
-		# E = 展开 / 收起角色面板（v1.5）
+		# E = 展开 / 收起角色面板（v1.5）；v1.13 起 Esc 同样开关面板（需求2：Esc 也是打开 HUD）
 		if key.pressed and not key.echo and key.physical_keycode == KEY_E:
+			toggle_panel()
+			get_viewport().set_input_as_handled()
+			return
+		if key.pressed and not key.echo and key.physical_keycode == KEY_ESCAPE:
 			toggle_panel()
 			get_viewport().set_input_as_handled()
 			return
