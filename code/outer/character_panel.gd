@@ -140,6 +140,9 @@ func _ready() -> void:
 	# tscn 里烘焙的节点直接收编进对照表（不再 _build_*）。
 	_collect_nodes()
 	# 建完立刻藏好：不留任何一帧给按钮区 / 页面区露面的机会。
+	# v1.13：tscn 为编辑器预览已全部可见，这里显式压掉页面与 Root
+	#（set_open(false) 会因幂等保护直接 return，_hide_all_pages 必须手动跑）。
+	_hide_all_pages()
 	_root.visible = false
 	set_open(false)
 

@@ -88,7 +88,6 @@ grow_vertical = 2
 mouse_filter = 2
 
 [node name="Status" type="HBoxContainer" parent="LifeRoot"]
-visible = false
 offset_left = 22.0
 offset_top = 20.0
 offset_right = 420.0
@@ -108,7 +107,6 @@ mouse_filter = 2
 theme_override_constants/separation = 6
 
 [node name="Nickname" type="Label" parent="LifeRoot/Status/BarsPad/Bars"]
-visible = false
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.95)
@@ -116,7 +114,7 @@ theme_override_colors/font_outline_color = Color(0, 0, 0, 0.55)
 theme_override_constants/outline_size = 3
 theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 16
-text = ""
+text = "昵称"
 
 [node name="Stamina" type="Panel" parent="LifeRoot/Status/BarsPad/Bars"]
 custom_minimum_size = Vector2(210, 11)
@@ -256,7 +254,6 @@ mouse_filter = 2
 theme_override_constants/separation = 1
 
 [node name="RedName" type="Label" parent="LifeRoot/Status/BarsPad/Bars"]
-visible = false
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(1, 0.33, 0.3, 1)
@@ -264,10 +261,9 @@ theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
 theme_override_constants/shadow_offset_x = 1
 theme_override_constants/shadow_offset_y = 1
 theme_override_font_sizes/font_size = 12
-text = ""
+text = "红名 · 可被无限制攻击"
 
 [node name="DeathLabel" type="Label" parent="LifeRoot"]
-visible = false
 anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
@@ -287,9 +283,9 @@ theme_override_font_sizes/font_size = 30
 horizontal_alignment = 1
 vertical_alignment = 1
 autowrap_mode = 3
+text = "濒死 · 5.0 秒内需要复活治疗"
 
 [node name="CombatToast" type="Label" parent="LifeRoot"]
-visible = false
 anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
@@ -309,9 +305,9 @@ theme_override_font_sizes/font_size = 20
 horizontal_alignment = 1
 vertical_alignment = 1
 autowrap_mode = 3
+text = "战斗提示 · 命中 23"
 
 [node name="HintLabel" type="Label" parent="."]
-visible = false
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
@@ -328,12 +324,12 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 18
 horizontal_alignment = 1
 vertical_alignment = 1
+text = "提示 · 按下 E / Esc 打开角色面板"
 
 [node name="DebugLayer" type="CanvasLayer" parent="."]
 layer = 90
 
 [node name="InfoPanel" type="PanelContainer" parent="DebugLayer"]
-visible = false
 offset_left = 22.0
 offset_top = 100.0
 offset_right = 430.0

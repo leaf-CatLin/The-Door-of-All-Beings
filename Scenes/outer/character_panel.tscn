@@ -1,4 +1,4 @@
-﻿[gd_scene load_steps=57 format=3]
+[gd_scene load_steps=57 format=3]
 
 [ext_resource type="Script" path="res://code/outer/character_panel.gd" id="1_charpanel"]
 [ext_resource type="Texture2D" uid="uid://bu8axdycaxg07" path="res://assets/icons/buttons/hud/help.svg" id="2_help"]
@@ -278,7 +278,6 @@ layer = 1
 script = ExtResource("1_charpanel")
 
 [node name="PanelRoot" type="Control" parent="."]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -314,7 +313,6 @@ mouse_filter = 2
 theme_override_constants/separation = 6
 
 [node name="CardNickname" type="Label" parent="PanelRoot/CardStatus/BarsPad/Bars"]
-visible = false
 layout_mode = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.95)
@@ -322,6 +320,7 @@ theme_override_colors/font_outline_color = Color(0, 0, 0, 0.55)
 theme_override_constants/outline_size = 3
 theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 16
+text = "昵称"
 
 [node name="Stamina" type="Panel" parent="PanelRoot/CardStatus/BarsPad/Bars"]
 custom_minimum_size = Vector2(210, 11)
@@ -469,7 +468,6 @@ grow_vertical = 2
 mouse_filter = 2
 
 [node name="PageSkill" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -726,7 +724,6 @@ stretch_mode = 5
 modulate = Color(0.984314, 0.952941, 0.607843, 1)
 
 [node name="PageMap" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -874,7 +871,6 @@ theme_override_styles/hover = SubResource("circle_off_hover")
 theme_override_styles/pressed = SubResource("circle_off_hover")
 
 [node name="Page_friends" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -896,7 +892,6 @@ layout_mode = 2
 theme_override_constants/separation = 8
 
 [node name="Page_bag" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -918,7 +913,6 @@ layout_mode = 2
 theme_override_constants/separation = 8
 
 [node name="Page_quest" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -940,7 +934,6 @@ layout_mode = 2
 theme_override_constants/separation = 8
 
 [node name="Page_chat" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -962,7 +955,6 @@ layout_mode = 2
 theme_override_constants/separation = 8
 
 [node name="Page_help" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -1152,7 +1144,6 @@ theme_override_font_sizes/font_size = 13
 text = "F3"
 
 [node name="Page_setting" type="Control" parent="PanelRoot/Pages"]
-visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0

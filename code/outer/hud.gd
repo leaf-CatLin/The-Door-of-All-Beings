@@ -106,6 +106,17 @@ func _ready() -> void:
 	_info_panel.visible = false
 	_hint_shown = false
 	_apply_hint()
+	# v1.13（tscn 全烘焙后）：tscn 里为编辑器预览把标签都设为可见+占位文本，
+	# 运行时首帧必须压掉数据驱动的标签，否则会闪一帧占位字。
+	if _toast_label != null:
+		_toast_label.visible = false
+	if _red_label != null:
+		_red_label.visible = false
+	if _death_label != null:
+		_death_label.visible = false
+	# 昵称同理（无账号时 set_user_name 会因同名幂等 return，需要这里先压掉）。
+	if _nickname_label != null:
+		_nickname_label.visible = false
 	# v1.13：LifeRoot 已烘焙在 hud.tscn，这里只把四条状态条的引用收编成 {root, fill, width}。
 	_collect_life_bars()
 	# 左上角精简条首帧先藏起来：等第一次 set_life 再露面（HTML #status 在面板关时显示）。
