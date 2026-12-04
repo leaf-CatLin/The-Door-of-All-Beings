@@ -145,6 +145,24 @@ func _ready() -> void:
 	_hide_all_pages()
 	_root.visible = false
 	set_open(false)
+	# v1.14：整体缩放 60% 并居中（pivot=面板中心；四边距边缘各 20%）。
+	# 编辑器预览保持满尺寸（tscn 原样），仅运行时应用缩放。
+	if not _root.resized.is_connected(_apply_panel_scale):
+		_root.resized.connect(_apply_panel_scale)
+	_apply_panel_scale()
+
+
+## v1.14：把面板整体缩小到 60%（宽/高各 0.6），并以面板中心为轴心居中。
+## 面板本身铺满 1280×720 的全屏（anchors_preset 15），缩放后四周自然各留 20% 边距；
+## tscn 内元素坐标绝对值不变（不动手动调过的图标位置），只做整体变换。
+const PANEL_SCALE := 0.6
+
+func _apply_panel_scale() -> void:
+	var size := _root.size
+	if size.x <= 0.0 or size.y <= 0.0:
+		return
+	_root.pivot_offset = size * 0.5
+	_root.scale = Vector2.ONE * PANEL_SCALE
 
 
 ## 把 tscn 里烘焙的按钮 / 页面 / 星角收编进对照表。
