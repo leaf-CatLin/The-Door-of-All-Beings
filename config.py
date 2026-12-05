@@ -33,7 +33,8 @@ from dotenv import load_dotenv
 PROTOCOL_VERSION = "1.4"
 ## 服务端软件版本：随发布递增，客户端可据此提示更新
 ## 必须与 server-socket 组件的 SERVICE_VERSION 保持一致
-SERVICE_VERSION = "4.1.1"
+## 4.2.0：server-socket 新增世界聊天 send_msg/messages（协议仍是 1.4）
+SERVICE_VERSION = "4.2.0"
 
 ## 工程根目录（本文件所在目录），用于定位 .env
 BASE_DIR = Path(__file__).resolve().parent
