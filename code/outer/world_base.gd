@@ -22,7 +22,7 @@ const FALL_LIMIT := -40.0
 ## 给足容差：地形起伏大，站在悬崖边短暂腾空是正常的，不能一腾空就判掉落。
 const FALL_BELOW_GROUND := 250.0
 
-const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   Q 复活濒死者   ·   E 角色面板   ·   走近光柱进入门内世界（单向）   ·   Esc 释放鼠标   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
+const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   Q 复活濒死者   ·   E / Esc 角色面板   ·   走近光柱进入门内世界（单向）   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
 ## 触屏平台的提示文案（与键鼠不同源，没有 Esc / F3 / H 这些键盘操作）。
 const HINT_TEXT_TOUCH := "左侧拖动移动（推到底疾行）　·　右侧拖动转向　·　右下跳跃　·   轻点屏幕 攻击　·　走近光柱入门（单向）"
 
@@ -54,8 +54,6 @@ var _touch = null
 var _net_sync = null
 ## 角色面板（code/outer/character_panel.gd），E 键展开。同样用代码挂。
 var _panel = null
-## v1.13：HTML 模式下卡片是否打开（Godot 面板不存在时用这个记状态）。
-var _panel_open_html := false
 
 var _cooldown: float = 0.0
 var _speed_accum: float = 0.0
@@ -138,15 +136,6 @@ func _on_combat_message(text: String, good: bool) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
-		# 面板开着时 Esc 只关面板，不释放鼠标（避免「关面板 = 丢视角」）
-		if _panel != null and _panel.has_method("is_open") and bool(_panel.call("is_open")):
-			toggle_panel()
-		else:
-			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		get_viewport().set_input_as_handled()
-		return
-
 	if event is InputEventMouseButton:
 		# 触屏平台不做鼠标捕获（触摸会被模拟成鼠标点击，误触发捕获）。
 		if _touch == null:
@@ -171,8 +160,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			_try_revive()
 			get_viewport().set_input_as_handled()
 			return
-		# E = 展开 / 收起角色面板（v1.5）
+		# E = 展开 / 收起角色面板（v1.5）；v1.13 起 Esc 同样开关面板（需求2：Esc 也是打开 HUD）
 		if key.pressed and not key.echo and key.physical_keycode == KEY_E:
+			toggle_panel()
+			get_viewport().set_input_as_handled()
+			return
+		if key.pressed and not key.echo and key.physical_keycode == KEY_ESCAPE:
 			toggle_panel()
 			get_viewport().set_input_as_handled()
 			return
@@ -247,14 +240,10 @@ func character_panel():
 	return _panel
 
 
-## 角色面板：v1.13 起由 HUD 的 HTML 层（毛玻璃卡片）承担，
-## 不再实例化 Godot 版 character_panel.tscn（那套约 1000 行的控件布局已废弃，
-## 但文件保留以便 USE_HTML_HUD=false 时回退）。
+## 角色面板：v1.7 起是**独立场景**（Scenes/outer/character_panel.tscn），实例化挂到 HUD 上。
+## 门内外都要有，所以放在 world_base 而不是 inner_main。
 func _setup_character_panel() -> void:
 	if _panel != null or _hud == null:
-		return
-	# HTML HUD 可用 → 面板交给 HTML，不建 Godot 面板。
-	if _hud.get("_html_hud") != null:
 		return
 	var scene: Variant = load("res://Scenes/outer/character_panel.tscn")
 	if scene == null:
@@ -263,6 +252,10 @@ func _setup_character_panel() -> void:
 	_panel = scene.instantiate()
 	_panel.name = "CharacterPanel"
 	_hud.add_child(_panel)
+	# v1.15：把本局玩家注入设置页——设置页 _ready 里已读到存档并回填控件，
+	# 这里补发一次灵敏度应用（set_player 幂等，只应用不重连信号）。
+	if _panel.has_method("set_player"):
+		_panel.call("set_player", _player)
 	# v1.8：把卡片内容根交给 HUD——HUD 把「完整 #status(头像+四条+LV)」挂进卡片，
 	# 面板打开时左上角精简条隐藏、由卡片内完整条接管。
 	if _hud.has_method("attach_card_status") and _panel.has_method("get_card_content_root"):
@@ -275,7 +268,8 @@ func _setup_character_panel() -> void:
 
 
 ## 面板开合：展开时释放鼠标（要能点按钮），收起时恢复捕获（回到第一人称）。
-## v1.13：HTML 模式下由 HUD 的毛玻璃卡片承载，这里只同步鼠标模式。
+## v1.11：开合状态同步给 HUD——面板开 → 左上角 #status 隐藏，卡内完整 #status 接管；
+## 面板关 → 左上角 #status（带头像）恢复显示。任何时候屏上只有一处 #status。
 func _on_panel_visibility_changed(open_now: bool) -> void:
 	if _hud != null and _hud.has_method("set_panel_open"):
 		_hud.call("set_panel_open", open_now)
@@ -287,12 +281,6 @@ func _on_panel_visibility_changed(open_now: bool) -> void:
 
 ## E 键：展开 / 收起角色面板。
 func toggle_panel() -> void:
-	# HTML 模式：不经过 Godot 面板，直接翻转 HUD 的卡片状态。
-	if _panel == null and _hud != null and _hud.get("_html_hud") != null:
-		var now_open: bool = bool(_panel_open_html)
-		_panel_open_html = not now_open
-		_on_panel_visibility_changed(not now_open)
-		return
 	if _panel == null:
 		_setup_character_panel()
 	if _panel == null:

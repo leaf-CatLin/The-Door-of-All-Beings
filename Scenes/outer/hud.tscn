@@ -1,4 +1,4 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=22 format=3]
 
 [ext_resource type="Script" path="res://code/outer/hud.gd" id="1_hud"]
 [ext_resource type="Shader" path="res://shaders/white_wipe.gdshader" id="2_wipe"]
@@ -14,11 +14,300 @@ shader_parameter/softness = 0.42
 shader_parameter/fade = 0.0
 shader_parameter/aspect = 1.77778
 
+[sub_resource type="StyleBoxFlat" id="track_style"]
+bg_color = Color(0, 0, 0, 0.3)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(1, 1, 1, 0.32)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+shadow_color = Color(0, 0, 0, 0.28)
+shadow_size = 2
+shadow_offset = Vector2(0, 1)
+
+[sub_resource type="StyleBoxFlat" id="fill_stamina"]
+bg_color = Color(0.641, 0.792, 0.557, 1)
+corner_radius_top_left = 5
+corner_radius_top_right = 5
+corner_radius_bottom_right = 5
+corner_radius_bottom_left = 5
+shadow_color = Color(0.498, 0.682, 0.424, 0.45)
+shadow_size = 8
+
+[sub_resource type="StyleBoxFlat" id="fill_mana"]
+bg_color = Color(0.467, 0.6945, 0.8585, 1)
+corner_radius_top_left = 5
+corner_radius_top_right = 5
+corner_radius_bottom_right = 5
+corner_radius_bottom_left = 5
+shadow_color = Color(0.31, 0.573, 0.784, 0.45)
+shadow_size = 8
+
+[sub_resource type="StyleBoxFlat" id="fill_hp"]
+bg_color = Color(0.9255, 0.4665, 0.3565, 1)
+corner_radius_top_left = 5
+corner_radius_top_right = 5
+corner_radius_bottom_right = 5
+corner_radius_bottom_left = 5
+shadow_color = Color(0.851, 0.329, 0.235, 0.45)
+shadow_size = 8
+
+[sub_resource type="StyleBoxFlat" id="fill_spirit"]
+bg_color = Color(0.9295, 0.808, 0.4215, 1)
+corner_radius_top_left = 5
+corner_radius_top_right = 5
+corner_radius_bottom_right = 5
+corner_radius_bottom_left = 5
+shadow_color = Color(0.875, 0.663, 0.235, 0.45)
+shadow_size = 8
+
+[sub_resource type="Gradient" id="Gradient_shine"]
+offsets = PackedFloat32Array(0, 1)
+colors = PackedColorArray(1, 1, 1, 0, 1, 1, 1, 0.34)
+
+[sub_resource type="GradientTexture2D" id="GradTex_shine"]
+gradient = SubResource("Gradient_shine")
+width = 64
+height = 8
+fill_from = Vector2(0, 0)
+fill_to = Vector2(1, 0)
+
 [node name="HUD" type="CanvasLayer"]
 script = ExtResource("1_hud")
 
+[node name="LifeRoot" type="Control" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Status" type="HBoxContainer" parent="LifeRoot"]
+offset_left = 22.0
+offset_top = 20.0
+offset_right = 420.0
+offset_bottom = 190.0
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="BarsPad" type="MarginContainer" parent="LifeRoot/Status"]
+layout_mode = 2
+size_flags_vertical = 0
+mouse_filter = 2
+theme_override_constants/margin_top = 6
+
+[node name="Bars" type="VBoxContainer" parent="LifeRoot/Status/BarsPad"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="Nickname" type="Label" parent="LifeRoot/Status/BarsPad/Bars"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.95)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.55)
+theme_override_constants/outline_size = 3
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 16
+text = "昵称"
+
+[node name="Stamina" type="Panel" parent="LifeRoot/Status/BarsPad/Bars"]
+custom_minimum_size = Vector2(210, 11)
+layout_mode = 2
+size_flags_horizontal = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("track_style")
+
+[node name="Fill" type="Panel" parent="LifeRoot/Status/BarsPad/Bars/Stamina"]
+custom_minimum_size = Vector2(210, 11)
+offset_right = 210.0
+offset_bottom = 11.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("fill_stamina")
+
+[node name="Shine" type="TextureRect" parent="LifeRoot/Status/BarsPad/Bars/Stamina/Fill"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 1.0
+offset_right = -2.0
+offset_bottom = -1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GradTex_shine")
+expand_mode = 1
+stretch_mode = 0
+
+[node name="Mana" type="Panel" parent="LifeRoot/Status/BarsPad/Bars"]
+custom_minimum_size = Vector2(192, 11)
+layout_mode = 2
+size_flags_horizontal = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("track_style")
+
+[node name="Fill" type="Panel" parent="LifeRoot/Status/BarsPad/Bars/Mana"]
+custom_minimum_size = Vector2(192, 11)
+offset_right = 192.0
+offset_bottom = 11.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("fill_mana")
+
+[node name="Shine" type="TextureRect" parent="LifeRoot/Status/BarsPad/Bars/Mana/Fill"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 1.0
+offset_right = -2.0
+offset_bottom = -1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GradTex_shine")
+expand_mode = 1
+stretch_mode = 0
+
+[node name="Hp" type="Panel" parent="LifeRoot/Status/BarsPad/Bars"]
+custom_minimum_size = Vector2(174, 11)
+layout_mode = 2
+size_flags_horizontal = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("track_style")
+
+[node name="Fill" type="Panel" parent="LifeRoot/Status/BarsPad/Bars/Hp"]
+custom_minimum_size = Vector2(174, 11)
+offset_right = 174.0
+offset_bottom = 11.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("fill_hp")
+
+[node name="Shine" type="TextureRect" parent="LifeRoot/Status/BarsPad/Bars/Hp/Fill"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 1.0
+offset_right = -2.0
+offset_bottom = -1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GradTex_shine")
+expand_mode = 1
+stretch_mode = 0
+
+[node name="Spirit" type="Panel" parent="LifeRoot/Status/BarsPad/Bars"]
+custom_minimum_size = Vector2(156, 11)
+layout_mode = 2
+size_flags_horizontal = 0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("track_style")
+
+[node name="Fill" type="Panel" parent="LifeRoot/Status/BarsPad/Bars/Spirit"]
+custom_minimum_size = Vector2(156, 11)
+offset_right = 156.0
+offset_bottom = 11.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("fill_spirit")
+
+[node name="Shine" type="TextureRect" parent="LifeRoot/Status/BarsPad/Bars/Spirit/Fill"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = 1.0
+offset_right = -2.0
+offset_bottom = -1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GradTex_shine")
+expand_mode = 1
+stretch_mode = 0
+
+[node name="Level" type="HBoxContainer" parent="LifeRoot/Status/BarsPad/Bars"]
+custom_minimum_size = Vector2(0, 30)
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Lv" type="Label" parent="LifeRoot/Status/BarsPad/Bars/Level"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.8)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.55)
+theme_override_constants/outline_size = 3
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 13
+text = "LV"
+
+[node name="Digits" type="HBoxContainer" parent="LifeRoot/Status/BarsPad/Bars/Level"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 1
+
+[node name="RedName" type="Label" parent="LifeRoot/Status/BarsPad/Bars"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.33, 0.3, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
+theme_override_constants/shadow_offset_x = 1
+theme_override_constants/shadow_offset_y = 1
+theme_override_font_sizes/font_size = 12
+text = "红名 · 可被无限制攻击"
+
+[node name="DeathLabel" type="Label" parent="LifeRoot"]
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -420.0
+offset_top = 120.0
+offset_right = 420.0
+offset_bottom = 210.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.46, 0.42, 0.95)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
+theme_override_constants/shadow_offset_x = 1
+theme_override_constants/shadow_offset_y = 1
+theme_override_font_sizes/font_size = 30
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
+text = "濒死 · 5.0 秒内需要复活治疗"
+
+[node name="CombatToast" type="Label" parent="LifeRoot"]
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -420.0
+offset_top = -150.0
+offset_right = 420.0
+offset_bottom = -110.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.76, 0.86, 0.96, 0.72)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
+theme_override_constants/shadow_offset_x = 1
+theme_override_constants/shadow_offset_y = 1
+theme_override_font_sizes/font_size = 20
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
+text = "战斗提示 · 命中 23"
+
 [node name="HintLabel" type="Label" parent="."]
-visible = false
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
@@ -35,12 +324,12 @@ theme_override_fonts/font = SubResource("SystemFont_ui")
 theme_override_font_sizes/font_size = 18
 horizontal_alignment = 1
 vertical_alignment = 1
+text = "提示 · 按下 E / Esc 打开角色面板"
 
 [node name="DebugLayer" type="CanvasLayer" parent="."]
 layer = 90
 
 [node name="InfoPanel" type="PanelContainer" parent="DebugLayer"]
-visible = false
 offset_left = 22.0
 offset_top = 100.0
 offset_right = 430.0
