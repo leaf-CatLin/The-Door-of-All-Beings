@@ -1877,18 +1877,26 @@ grow_vertical = 2
 mouse_filter = 2
 
 [node name="User" type="Control" parent="." unique_id=1123325139]
-anchors_preset = 0
-offset_right = 40.0
-offset_bottom = 40.0
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 focus_mode = 2
 script = ExtResource("3_ebpa5")
 
 [node name="Background" type="TextureRect" parent="User" unique_id=419273956]
 layout_mode = 0
-offset_left = 296.0
-offset_top = 61.0
-offset_right = 1296.0
-offset_bottom = 1047.0
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -250.0
+offset_top = -246.5
+offset_right = 750.0
+offset_bottom = 739.5
+grow_horizontal = 2
+grow_vertical = 2
 scale = Vector2(0.5, 0.5)
 texture = ExtResource("4_t5eaf")
 
