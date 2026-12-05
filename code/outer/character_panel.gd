@@ -7,6 +7,12 @@ extends CanvasLayer
 ## PanelRoot / StageGlass / Pages / SlotBar 全部锚满 1280×720 逻辑视口。
 ## v1.13 起：**全部静态 UI 烘焙进 character_panel.tscn**（需求1：页面写到 tscn，GD 只做
 ## @onready 引用 + 动态数据刷新），脚本不再 _build_* 任何布局。
+## v1.15（设置可调 + 退出）：
+##   * 画质 / 灵敏度 / 语言三行在 tscn 里烘焙为可调控件（QualityOpt / SensSlider /
+##     SensValue / LangOpt），本脚本在 _ready 里填选项、读存档、连信号；
+##   * 灵敏度变更实时作用到本局玩家（set_player 注入），画质变更实时作用到当前视口，
+##     语言只保存偏好（项目暂无翻译系统）；
+##   * 「退出」槽点击弹确认框，确认后真正退出游戏。
 ##
 ## 布局（与原型一致）：
 ##   右上竖排  帮助 / 退出 / 道具 / 任务 / 设置 / 聊天
@@ -47,6 +53,9 @@ const SKILL_ICON_DIR := "res://assets/icons/buttons/hud/skill/"
 
 ## 图标路径（资源母本在根 assets/，游戏内是 res://assets/...）。
 const ICON_DIR := "res://assets/icons/buttons/hud/"
+
+## 设置存储层（画质 / 灵敏度 / 语言）。
+const GameSettings := preload("res://code/outer/game_settings.gd")
 
 ## v1.13：卡片不再缩放——全屏铺满（需求3）。保留 DESIGN_SIZE 只用于几何基准。
 const DESIGN_SIZE := Vector2(1280, 720)   ## 设计稿基准尺寸（HTML 原型）
@@ -114,6 +123,21 @@ var _chat: Array = [
 ## 卡片内完整状态条（昵称 + 四条 + LV），见 hud.gd attach_card_status。
 @onready var _card_status: HBoxContainer = $PanelRoot/CardStatus
 
+## 设置页可调控件（tscn 烘焙，v1.15）。
+@onready var _quality_opt: OptionButton = $PanelRoot/Pages/Page_setting/Scroll/List/Row_quality/HBox/QualityOpt
+@onready var _sens_slider: HSlider = $PanelRoot/Pages/Page_setting/Scroll/List/Row_sensitivity/HBox/SensSlider
+@onready var _sens_value: Label = $PanelRoot/Pages/Page_setting/Scroll/List/Row_sensitivity/HBox/SensValue
+@onready var _lang_opt: OptionButton = $PanelRoot/Pages/Page_setting/Scroll/List/Row_language/HBox/LangOpt
+
+## 本局玩家（world_base 注入，用于实时套灵敏度）。
+## 故意不写类型标注：player_fp.gd 上是自定义脚本，静态类型成 Node3D 会报找不到成员。
+var _player = null
+## 设置控件是否已初始化（防止重复连接信号）。
+var _settings_ready := false
+var _settings_loading := false   ## 读档回填期间置 true，避免回填触发保存
+## 当前设置（读档结果 + 运行期改动），关闭面板 / 退出时写回。
+var _settings := {}
+
 var _open := false
 
 ## 技能页用到的图形节点（tscn 烘焙；每次刷新只改形状不重建）。
@@ -150,6 +174,8 @@ func _ready() -> void:
 	if not _root.resized.is_connected(_apply_panel_scale):
 		_root.resized.connect(_apply_panel_scale)
 	_apply_panel_scale()
+	# v1.15：设置页控件初始化（填选项、读存档、连信号）。
+	_init_settings_ui()
 
 
 ## v1.14：把面板整体缩小到 60%（宽/高各 0.6），并以面板中心为轴心居中。
@@ -193,6 +219,140 @@ func _collect_nodes() -> void:
 
 
 # ================================================================ 对外接口
+
+## 把本局玩家注入设置页（world_base 在 _ready 后调用）。
+## 用于灵敏度实时作用；读档回填需要先于它拿到玩家，所以是 setter 而不是构造参数。
+func set_player(player) -> void:
+	_player = player
+	if not _settings_ready:
+		_init_settings_ui()
+	_apply_sensitivity_preview()
+
+
+## v1.15：设置页控件初始化——填选项、读存档、回填控件、连信号。
+## 可能在 _ready 或 set_player 时触发（控件在 tscn 里烘焙好，先到先做）。
+## _settings_ready 在**末尾**才置位：若某帧控件还没就绪（@onready 未解析，
+## 例如 add_child 未同步触发 _ready 的极端时序），本次跳过，下次调用会重试，
+## 不会出现「初始化跳过一次就永久空白」。
+func _init_settings_ui() -> void:
+	if _settings_ready:
+		return
+	_settings = GameSettings.load_dict()
+
+	# 画质下拉（clear 幂等：重复进入时先清掉旧选项再填）
+	if _quality_opt != null:
+		_quality_opt.clear()
+		for i in GameSettings.QUALITY_KEYS.size():
+			_quality_opt.add_item(GameSettings.QUALITY_NAMES[i])
+		_quality_opt.select(GameSettings.QUALITY_KEYS.find(_settings.get("quality")))
+		_quality_opt.item_selected.connect(_on_quality_changed)
+		_quality_opt.focus_mode = Control.FOCUS_NONE
+
+	# 灵敏度滑条 + 数值标签
+	if _sens_slider != null:
+		_sens_slider.min_value = GameSettings.SENS_SCALE_MIN
+		_sens_slider.max_value = GameSettings.SENS_SCALE_MAX
+		_sens_slider.step = 0.05
+		_settings_loading = true
+		_sens_slider.value = float(_settings.get("sens_scale", 1.0))
+		_settings_loading = false
+		_sens_slider.value_changed.connect(_on_sens_changed)
+		_sens_slider.focus_mode = Control.FOCUS_NONE
+		if _sens_value != null:
+			_sens_value.text = "%0.2f×" % float(_settings.get("sens_scale", 1.0))
+
+	# 语言下拉（仅保存偏好，暂无翻译系统）
+	if _lang_opt != null:
+		for i in GameSettings.LANGUAGE_KEYS.size():
+			_lang_opt.add_item(GameSettings.LANGUAGE_NAMES[i])
+		_lang_opt.select(GameSettings.LANGUAGE_KEYS.find(_settings.get("language")))
+		_lang_opt.item_selected.connect(_on_lang_changed)
+		_lang_opt.focus_mode = Control.FOCUS_NONE
+
+	# 回填完后把存档里的画质真正套到视口（不触发 _on_quality_changed，避免重复写档）。
+	_apply_quality()
+	# 根部信号 / 控件全部就绪才置位（见函数头注释）。
+	if _quality_opt != null and _sens_slider != null and _sens_value != null and _lang_opt != null:
+		_settings_ready = true
+
+
+func _on_quality_changed(index: int) -> void:
+	if index < 0 or index >= GameSettings.QUALITY_KEYS.size():
+		return
+	_settings["quality"] = GameSettings.QUALITY_KEYS[index]
+	_apply_quality()
+	_save_settings()
+
+
+func _on_sens_changed(value: float) -> void:
+	_settings["sens_scale"] = value
+	if _sens_value != null:
+		_sens_value.text = "%0.2f×" % value
+	if not _settings_loading:
+		_apply_sensitivity_preview()
+		_save_settings()
+
+
+func _on_lang_changed(index: int) -> void:
+	if index < 0 or index >= GameSettings.LANGUAGE_KEYS.size():
+		return
+	_settings["language"] = GameSettings.LANGUAGE_KEYS[index]
+	_save_settings()
+
+
+## 把当前画质套到所在视口（3D 部分；UI 走 canvas_items 拉伸不受影响）。
+func _apply_quality() -> void:
+	var viewport := get_viewport()
+	if viewport != null and GameSettings.QUALITY_KEYS.has(str(_settings.get("quality"))):
+		GameSettings.apply_quality(viewport, str(_settings.get("quality")))
+
+
+## 把当前灵敏度套到本局玩家（player_fp.mouse_sensitivity = 基准 × 倍率）。
+func _apply_sensitivity_preview() -> void:
+	if _player == null or not ("mouse_sensitivity" in _player):
+		return
+	var scale: float = float(_settings.get("sens_scale", 1.0))
+	_player.mouse_sensitivity = GameSettings.SENS_BASE * scale
+
+
+func _save_settings() -> void:
+	GameSettings.save_dict(_settings)
+
+
+# ================================================================ 退出确认
+
+## 「退出」槽点击：弹确认框，确认后真正退出游戏（/ 返回系统）。
+func _confirm_exit() -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "退出游戏"
+	dialog.dialog_text = "确定要退出游戏吗？\n未保存的进度将丢失。"
+	dialog.ok_button_text = "退出"
+	dialog.cancel_button_text = "取消"
+	dialog.min_size = Vector2i(420, 180)
+	add_child(dialog)
+	var result := {"done": false, "ok": false}
+	dialog.confirmed.connect(func():
+		result["done"] = true
+		result["ok"] = true
+	)
+	dialog.canceled.connect(func():
+		result["done"] = true
+		result["ok"] = false
+	)
+	dialog.close_requested.connect(func():
+		if not bool(result["done"]):
+			result["done"] = true
+			result["ok"] = false
+	)
+	dialog.popup_centered()
+	while not bool(result["done"]):
+		await get_tree().process_frame
+	# 确认框关闭后，先恢复鼠标捕获 / 收起面板，再真正退出，避免黑屏卡死在捕获态。
+	if is_instance_valid(dialog):
+		dialog.queue_free()
+	if bool(result["ok"]):
+		_save_settings()
+		get_tree().quit()
 
 ## 展开 / 收起面板。E / Esc 由 world_base 转发过来。
 func toggle_open() -> void:
@@ -417,12 +577,13 @@ func _row_style() -> StyleBoxFlat:
 # ================================================================ 交互
 
 func _on_slot_pressed(page_key: String) -> void:
-	# 「退出」没有页面：只高亮它自己，页面全藏（但记住上次页面）
+	# 「退出」没有页面：弹确认框，确认后真正退出（v1.15）
 	if page_key == "exit":
 		_hide_all_pages()
 		_current_page = ""
 		_highlight_only("exit")
 		_current_slot = "exit"
+		_confirm_exit()
 		return
 
 	# 再点同一个按钮 = 收起（页面记住，下次打开还回到这里）

@@ -227,6 +227,10 @@ func _setup_character_panel() -> void:
 	_panel = scene.instantiate()
 	_panel.name = "CharacterPanel"
 	_hud.add_child(_panel)
+	# v1.15：把本局玩家注入设置页——设置页 _ready 里已读到存档并回填控件，
+	# 这里补发一次灵敏度应用（set_player 幂等，只应用不重连信号）。
+	if _panel.has_method("set_player"):
+		_panel.call("set_player", _player)
 	# v1.8：把卡片内容根交给 HUD——HUD 把「完整 #status(头像+四条+LV)」挂进卡片，
 	# 面板打开时左上角精简条隐藏、由卡片内完整条接管。
 	if _hud.has_method("attach_card_status") and _panel.has_method("get_card_content_root"):

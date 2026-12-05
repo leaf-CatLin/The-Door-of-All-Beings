@@ -1211,11 +1211,13 @@ theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.86)
 theme_override_font_sizes/font_size = 14
 text = "画质"
 
-[node name="Value" type="Label" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_quality/HBox" unique_id=713799900]
+[node name="QualityOpt" type="OptionButton" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_quality/HBox" unique_id=713799900]
 layout_mode = 2
+focus_mode = 0
+custom_minimum_size = Vector2(120, 0)
+size_flags_vertical = 4
 theme_override_colors/font_color = Color(0.984314, 0.952941, 0.607843, 1)
 theme_override_font_sizes/font_size = 13
-text = "高"
 
 [node name="Row_sensitivity" type="PanelContainer" parent="PanelRoot/Pages/Page_setting/Scroll/List" unique_id=2059890913]
 custom_minimum_size = Vector2(560, 46)
@@ -1232,11 +1234,23 @@ theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.86)
 theme_override_font_sizes/font_size = 14
 text = "鼠标灵敏度"
 
-[node name="Value" type="Label" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_sensitivity/HBox" unique_id=228349986]
+[node name="SensSlider" type="HSlider" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_sensitivity/HBox" unique_id=228349986]
+custom_minimum_size = Vector2(150, 0)
 layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+min_value = 0.5
+max_value = 3.0
+step = 0.05
+value = 1.0
+
+[node name="SensValue" type="Label" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_sensitivity/HBox" unique_id=228349987]
+custom_minimum_size = Vector2(48, 0)
+layout_mode = 2
+size_flags_vertical = 4
 theme_override_colors/font_color = Color(0.984314, 0.952941, 0.607843, 1)
 theme_override_font_sizes/font_size = 13
-text = "中"
+text = "1.0×"
 
 [node name="Row_language" type="PanelContainer" parent="PanelRoot/Pages/Page_setting/Scroll/List" unique_id=600509873]
 custom_minimum_size = Vector2(560, 46)
@@ -1253,11 +1267,13 @@ theme_override_colors/font_color = Color(0.933333, 0.964706, 0.886275, 0.86)
 theme_override_font_sizes/font_size = 14
 text = "语言"
 
-[node name="Value" type="Label" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_language/HBox" unique_id=1337553468]
+[node name="LangOpt" type="OptionButton" parent="PanelRoot/Pages/Page_setting/Scroll/List/Row_language/HBox" unique_id=1337553468]
 layout_mode = 2
+focus_mode = 0
+custom_minimum_size = Vector2(120, 0)
+size_flags_vertical = 4
 theme_override_colors/font_color = Color(0.984314, 0.952941, 0.607843, 1)
 theme_override_font_sizes/font_size = 13
-text = "简体中文"
 
 [node name="SlotBar" type="Control" parent="PanelRoot" unique_id=743881151]
 anchors_preset = 0
