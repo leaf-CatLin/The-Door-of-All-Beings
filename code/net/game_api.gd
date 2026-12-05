@@ -19,6 +19,9 @@ extends Node
 ##   * `state` 响应新增 `red`；peers 每行新增 `red` / `coord_base`（红名表现见 §12）。
 ##   * 4.1.1：hello 追加能力位 `aim_pitch`；`state` payload 追加**可选第 9 段** `pitch`
 ##     （瞄准俯仰角，度，抬头为正；8 段语义不变，老服务端会忽略这一段）。
+##   * v4.2：世界聊天（§13）—— `send_msg`（发送，服务端**参与校验并落库**）/
+##     `messages`（`since_id` 游标增量拉取；本层维护 chat_cursor / chat_messages），
+##     聊天也走 v1.3 拉取模型，服务端不推送；见 send_chat() / fetch_chat()。
 
 const TcpClient = preload("res://code/net/tcp_client.gd")
 const NetConfig = preload("res://code/net/net_config.gd")
@@ -100,6 +103,12 @@ var races: Array = []
 ## 上一次 `world` 拉到的世界元信息与修订号（服务端新增的 `world` 字段）。
 var world_meta: Dictionary = {}
 var world_rev := 0
+
+## 世界聊天（服务端 v4.2 / §13）：本地已收到的最新一条消息 id（拉取游标）。
+## 初始 0 = 从头拉；每次 `messages` 响应用它回显的 `since_id` 更新。
+var chat_cursor := 0
+## 最近一次拉回的聊天行（只读缓存，HUD 渲染用）。
+var chat_messages: Array = []
 
 ## hello 拿到的服务端信息。
 var server_version := ""
@@ -704,6 +713,42 @@ func upsert_item(item_id: String, kind: String, pos: Vector3, yaw_degrees: float
 		item_id, kind, pos.x, pos.y, pos.z, yaw_degrees, state,
 	]
 	return await _call("item", payload)
+
+
+## 发送一条世界聊天（服务端 v4.2 / §13：参与校验并**落库**，不是本地回显）。
+## body 会先按服务端上限 200 字截断；返回服务端回执字典。
+func send_chat(text: String) -> Dictionary:
+	var body := str(text).strip_edges()
+	if body == "":
+		return {"ok": false, "code": "BAD_PAYLOAD", "message": "消息不能为空"}
+	# 掐掉服务端也会截断的部分，客户端先剪一刀省流量（服务端仍会再裁一次兜底）
+	var cap := 200
+	if body.length() > cap:
+		body = body.substr(0, cap)
+	return await _call("send_msg", body)
+
+
+## 增量拉取世界聊天（服务端 v4.2 / §13）：只拿 `chat_cursor` 之后的新消息。
+## 成功时调用 apply_chat_response() 把新消息**追加**进 chat_messages（最多 200 条）
+## 并推进游标；重复调用就是纯增量，不会重复吞同一条。
+func fetch_chat() -> Dictionary:
+	var res: Dictionary = await _call("messages", str(chat_cursor))
+	if bool(res.get("ok", false)):
+		apply_chat_response(res)
+	return res
+
+
+## 把一条 `messages` 响应的数据落进本层（游标推进 + 缓存追加）。
+## 两条路径共用：单发 fetch_chat()，以及 net_sync 主循环把 `messages`
+## 拼进批量后回调它 —— 二者行为必须一致，否则批量路径会漏推进游标、每轮重拉。
+func apply_chat_response(res: Dictionary) -> void:
+	var data: Dictionary = res.get("data", {})
+	var incoming: Array = data.get("messages", [])
+	if not incoming.is_empty():
+		chat_messages.append_array(incoming)
+		if chat_messages.size() > 200:
+			chat_messages = chat_messages.slice(chat_messages.size() - 200)
+	chat_cursor = int(data.get("since_id", chat_cursor))
 
 
 func ping() -> Dictionary:

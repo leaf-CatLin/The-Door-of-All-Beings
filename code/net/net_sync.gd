@@ -17,6 +17,9 @@ extends Node
 ##   * 掉落保护仍看脚底（world_base 读 player.global_position.y），不要跟着改。
 ##   * 4.1.1：`state` 追加**可选第 9 段** `pitch`（瞄准俯仰，抬头为正，§4 / §11.3），
 ##     来源 `player_fp.aim_pitch_degrees()`；8 段语义不变，老服务端忽略该段。
+##   * v4.2 世界聊天（协议.md §13）：`messages` 用 since_id 游标增量拉取，
+##     并入主循环批量（跟 state / peers 同一条报文），不额外消耗往返；
+##     拉到的新消息通过 chat_updated 交给 HUD。（发送走 GameApi.send_chat。）
 ##
 ## 红名（v1.4 / §12）与战斗反馈：
 ##   * peers 行里的 `red` / `coord_base` 原样留在 _peer_rows 里；
@@ -25,7 +28,9 @@ extends Node
 ##
 ## 设计要点：
 ##   * 全部用代码 add_child 挂进场景，lobby / inner_main 场景文件不需要（也不能轻易）改动；
-##   * 断线 / 未登录时静默降级，单机玩完全不受影响；
+##   * 断线后进入 5 秒重连窗口；窗口内没连回来就判为「与服务器失联」——v4.2 起
+##     由 world_base 弹出全屏「网络连接已断开」覆盖层并**禁止游玩**（不允许单机降级），
+##     玩家只能点「重新连接」重试或退出游戏；所以这里不再有「单机玩完全不受影响」的说法；
 ##   * **拉取频率由客户端把握**：PEERS_INTERVAL 越小越跟手但请求越多（可调）；
 ##   * 重连窗口取 5 秒（与服务端 GRACE_SECONDS 默认值对齐），窗口内登不回去就放弃；
 ##   * 远端代理是 player.tscn 的实例，preview_keys 关掉，免得按 1/2/3 也切它们的动画。
@@ -44,6 +49,9 @@ const COORD_BASE_FEET := "feet"
 const STATE_INTERVAL := 0.1
 ## 拉取在线玩家快照的间隔（秒）。取代旧 10Hz PUSH world，频率由客户端把握。
 const PEERS_INTERVAL := 0.1
+## 聊天拉取间隔（秒）。聊天不需要 10Hz 实时性，1 秒一次的增量足够跟手，
+## 又不会给服务端加无谓的读放大（v1.3 拉取模型，频率由客户端把握）。
+const CHAT_INTERVAL := 1.0
 ## 远端代理位置插值速度（越大越“硬”）。
 const LERP_SPEED := 8.0
 ## 速度高于这个值就当走路（与服务端 state 字段的两档对齐）。
@@ -70,6 +78,14 @@ signal world_items_received(items: Array)
 signal world_meta_received(meta: Dictionary)
 ## 战斗反馈（攻击 / 复活的结果一句话）。world_base 接过来交给 HUD 弹一条短提示。
 signal combat_message(text: String, good: bool)
+## 世界聊天（v4.2 / §13）：增量拉到一批新消息时发（数组元素同 messages 响应的行）。
+## HUD 聊天面板监听它；HUD 打开面板时需要手动补拉一次历史。
+signal chat_updated(messages: Array)
+## 断线重连窗口耗尽（v4.2 / 需求2）：服务端已把会话挂起到期销毁。
+## 客户端必须弹全屏禁止游玩覆盖层——**不允许单机降级继续玩**。
+signal connection_lost
+## 断线后重连成功（覆盖层应收回）。首次登录成功不发（没有覆盖层要收）。
+signal connection_restored
 
 ## 业务层实例。故意不写类型标注：GameApi 上是自定义方法，静态类型成 Node 会报找不到成员。
 var _api = null
@@ -86,6 +102,7 @@ var _was_spectating := false
 var _was_dying := false
 var _accum := 0.0
 var _peers_accum := 0.0
+var _chat_accum := 0.0
 var _busy := false
 ## 当前在线人数（含自己）。
 var online_count := 0
@@ -186,7 +203,8 @@ func _on_connection_changed(connected: bool) -> void:
 
 ## 在 RECONNECT_WINDOW 秒内重试「重连 + 重登」。
 ## 服务端对意外断开的会话有宽限期，窗口内登回来会把挂起的会话还给我们
-## （游戏内状态不丢）；超过窗口就静默降级单机，不影响玩家继续玩。
+## （游戏内状态不丢）。**超过窗口不再降级单机**（需求2）：
+## 发 connection_lost，由上层弹全屏覆盖层禁止游玩，等玩家手动重试。
 func _try_reconnect() -> void:
 	_reconnecting = true
 	var deadline := Time.get_ticks_msec() + int(RECONNECT_WINDOW * 1000.0)
@@ -198,13 +216,26 @@ func _try_reconnect() -> void:
 			if is_inside_tree():
 				print("断线重连成功（第 %d 次尝试）" % attempt)
 				await _after_login()
+				connection_restored.emit()
 			return
 		if not is_inside_tree():
 			break
 		await get_tree().create_timer(RECONNECT_INTERVAL).timeout
 	_reconnecting = false
 	if is_inside_tree():
-		push_warning("断线重连失败，已降级为单机：%s" % str(_api.last_error))
+		push_warning("断线重连失败（%d 次尝试）：%s" % [attempt, str(_api.last_error)])
+		connection_lost.emit()
+
+
+## 全屏覆盖层的「重新连接」按钮入口：再走一轮重连。
+## 已经在重连 / 还没进过世界 / 还连着时什么都不做（重叠逻辑由 _reconnecting 挡）。
+func retry_connection() -> void:
+	if _reconnecting or not _logged_in_once or _api == null:
+		return
+	var tcp = _api.tcp()
+	if tcp != null and bool(tcp.is_connected_to_server()):
+		return
+	_try_reconnect()
 
 
 # ---------------------------------------------------------------- 主循环
@@ -217,12 +248,15 @@ func _process(delta: float) -> void:
 		return
 	_accum += delta
 	_peers_accum += delta
+	_chat_accum += delta
 	var want_state := _accum >= STATE_INTERVAL
 	var want_peers := _peers_accum >= PEERS_INTERVAL
-	if not want_state and not want_peers:
+	var want_chat := _chat_accum >= CHAT_INTERVAL
+	if not want_state and not want_peers and not want_chat:
 		return
 	# v1.3 批量：上报与拉取拼进同一条报文的第 2 行（`a1|d1;;a2|d2`），
 	# 服务端按序回多帧；一轮只花一次往返，比两条单发少一半 RTT 与读放大。
+	# v4.2：聊天拉取（messages|游标）也并入这一批——聊天不需要 10Hz。
 	var calls: Array = []
 	if want_state:
 		_accum = 0.0
@@ -230,6 +264,9 @@ func _process(delta: float) -> void:
 	if want_peers:
 		_peers_accum = 0.0
 		calls.append(["peers", ""])
+	if want_chat:
+		_chat_accum = 0.0
+		calls.append(["messages", str(_api.chat_cursor)])
 	_busy = true
 	var results: Array = await _api.call_batch(calls)
 	_busy = false
@@ -241,6 +278,8 @@ func _process(delta: float) -> void:
 				_on_state_result(results[i])
 			"peers":
 				_on_peers_result(results[i])
+			"messages":
+				_on_chat_result(results[i])
 
 
 ## 本机上报的 `state` payload（格式由 GameApi.state_payload 统一维护）。
@@ -344,6 +383,20 @@ func _apply_life_state() -> void:
 func _on_peers_result(res: Dictionary) -> void:
 	if bool(res.get("ok", false)):
 		_apply_players(res.get("data", {}))
+
+
+## 处理批量里 `messages` 那一帧（v4.2 / §13）：落缓存、推游标、把新消息交给 HUD。
+## GameApi.apply_chat_response() 统一做「推进游标 + 追加缓存」，
+## net_sync 只负责把增量通过 chat_updated 广播给 UI。
+func _on_chat_result(res: Dictionary) -> void:
+	if not bool(res.get("ok", false)):
+		return
+	# 即使没有新消息也要推进游标（保持与回显的 since_id 同步）。
+	_api.apply_chat_response(res)
+	var incoming: Array = res.get("data", {}).get("messages", [])
+	if incoming.is_empty():
+		return
+	chat_updated.emit(incoming)
 
 
 func _apply_players(payload: Dictionary) -> void:
@@ -509,6 +562,39 @@ func set_stats(new_hp: float, new_stamina: float, new_mana: float) -> void:
 ## spectating / spectator_remaining / pos_* / yaw / red / coord_base。
 func self_state() -> Dictionary:
 	return {} if _api == null else _api.self_state
+
+
+## 发送一条世界聊天（v4.2 / §13）。服务端参与校验并**落库**，不是本地回显；
+## 返回服务端回执（ok / code / data）。失败时由调用方提示，不要自动重发
+## （服务端对同报文去重，重发会得到 DUPLICATE_REQUEST）。
+func send_chat(text: String) -> Dictionary:
+	if _api == null or not bool(_api.authenticated):
+		return {"ok": false, "code": "NOT_AUTHENTICATED", "message": "尚未连接服务器"}
+	return await _api.send_chat(text)
+
+
+## 立即补拉一次聊天历史（HUD 打开聊天面板时调用）。并入主循环的增量拉取
+## 会继续推进游标，二者共享 GameApi.chat_cursor，不会重复。
+func fetch_chat() -> Dictionary:
+	if _api == null or not bool(_api.authenticated):
+		return {"ok": false, "code": "NOT_AUTHENTICATED", "message": "尚未连接服务器"}
+	return await _api.fetch_chat()
+
+
+## 聊天游标（本地已收到的最后一条消息 id）。HUD 状态展示用；0 = 还没拉到消息。
+func chat_cursor() -> int:
+	return 0 if _api == null else int(_api.chat_cursor)
+
+
+## 聊天缓存（已拉到的消息行，最多 200 条，结构同 messages 响应）。
+## HUD 渲染列表用；空数组 = 还没拉到 / 未登录。
+func chat_messages() -> Array:
+	return [] if _api == null else _api.chat_messages
+
+
+## 把服务端错误码转成一句人话（转发 GameApi.explain）。HUD 失败提示用。
+func explain(res: Dictionary, fallback: String) -> String:
+	return _api.explain(res, fallback) if _api != null else fallback
 
 
 ## v1.12：当前用户昵称（账号名，登录后由 GameApi.user_name 填充；未登录返回空串）。

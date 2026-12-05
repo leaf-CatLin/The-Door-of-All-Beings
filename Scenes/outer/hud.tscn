@@ -447,3 +447,138 @@ grow_vertical = 2
 mouse_filter = 2
 material = SubResource("ShaderMaterial_wipe")
 color = Color(1, 1, 1, 1)
+
+[node name="ChatPanel" type="Control" parent="."]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+
+[node name="Dim" type="ColorRect" parent="ChatPanel"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+color = Color(0, 0, 0, 0.35)
+
+[node name="ChatBox" type="PanelContainer" parent="ChatPanel"]
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = -300.0
+offset_right = 512.0
+offset_bottom = -12.0
+grow_vertical = 0
+theme_override_styles/panel = SubResource("track_style")
+
+[node name="VBox" type="VBoxContainer" parent="ChatPanel/ChatBox"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Header" type="Label" parent="ChatPanel/ChatBox/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.984, 0.953, 0.608, 1)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 15
+text = "世界聊天（Enter 发送 · Esc 关闭）"
+
+[node name="Scroll" type="ScrollContainer" parent="ChatPanel/ChatBox/VBox"]
+custom_minimum_size = Vector2(0, 180)
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="Log" type="RichTextLabel" parent="ChatPanel/ChatBox/VBox/Scroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/default_color = Color(1, 1, 1, 0.95)
+theme_override_fonts/normal_font = SubResource("SystemFont_ui")
+theme_override_font_sizes/normal_font_size = 14
+bbcode_enabled = true
+scroll_following = true
+text = ""
+
+[node name="InputRow" type="HBoxContainer" parent="ChatPanel/ChatBox/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Input" type="LineEdit" parent="ChatPanel/ChatBox/VBox/InputRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "说点什么…（回车发送）"
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 14
+max_length = 200
+
+[node name="Send" type="Button" parent="ChatPanel/ChatBox/VBox/InputRow"]
+custom_minimum_size = Vector2(72, 0)
+layout_mode = 2
+text = "发送"
+
+[node name="DisconnectOverlay" type="Control" parent="."]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+
+[node name="Dim" type="ColorRect" parent="DisconnectOverlay"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+color = Color(0, 0, 0, 0.82)
+
+[node name="Center" type="VBoxContainer" parent="DisconnectOverlay"]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -280.0
+offset_top = -120.0
+offset_right = 280.0
+offset_bottom = 120.0
+grow_horizontal = 2
+grow_vertical = 2
+alignment = 1
+
+[node name="Title" type="Label" parent="DisconnectOverlay/Center"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.6, 0.55, 1)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 30
+text = "网络连接已断开"
+
+[node name="Body" type="Label" parent="DisconnectOverlay/Center"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.9, 0.9, 0.92, 1)
+theme_override_fonts/font = SubResource("SystemFont_ui")
+theme_override_font_sizes/font_size = 16
+text = "无法连接到服务器，游戏已暂停。\n请检查网络后点击下方按钮重试。"
+horizontal_alignment = 1
+
+[node name="RetryRow" type="HBoxContainer" parent="DisconnectOverlay/Center"]
+layout_mode = 2
+alignment = 1
+theme_override_constants/separation = 16
+
+[node name="Retry" type="Button" parent="DisconnectOverlay/Center/RetryRow"]
+custom_minimum_size = Vector2(160, 44)
+layout_mode = 2
+text = "重新连接"
+
+[node name="Quit" type="Button" parent="DisconnectOverlay/Center/RetryRow"]
+custom_minimum_size = Vector2(160, 44)
+layout_mode = 2
+text = "退出游戏"

@@ -59,6 +59,30 @@ const TOAST_FADE := 0.35
 @onready var _death_label: Label = $LifeRoot/DeathLabel
 @onready var _toast_label: Label = $LifeRoot/CombatToast
 
+## v4.2 世界聊天面板（hud.tscn 烘焙）：左下角聊天窗 + 输入框。
+@onready var _chat_panel: Control = $ChatPanel
+@onready var _chat_log: RichTextLabel = $ChatPanel/ChatBox/VBox/Scroll/Log
+@onready var _chat_input: LineEdit = $ChatPanel/ChatBox/VBox/InputRow/Input
+@onready var _chat_send: Button = $ChatPanel/ChatBox/VBox/InputRow/Send
+## 断线全屏覆盖层（需求2：连不上禁止游玩，等手动重连 / 退出）。
+@onready var _disconnect_overlay: Control = $DisconnectOverlay
+@onready var _disconnect_retry: Button = $DisconnectOverlay/Center/RetryRow/Retry
+@onready var _disconnect_quit: Button = $DisconnectOverlay/Center/RetryRow/Quit
+
+## 聊天消息上限（与服务端/GameApi 的 200 条缓存对齐，窗口内只展示最近这些）。
+const CHAT_MAX_ROWS := 200
+## 聊天面板是否打开。
+var chat_open := false
+## 断线覆盖层是否显示。
+var disconnect_overlay_visible := false
+
+## 聊天面板开合变化（world_base 据此锁玩家 / 切鼠标捕获）。
+signal chat_visibility_changed(open: bool)
+## 用户要发送一条聊天（world_base 接去 net_sync.send_chat）。
+signal chat_send_requested(text: String)
+## 覆盖层「重新连接」被点了（world_base 接去 net_sync.retry_connection）。
+signal disconnect_retry_requested
+
 var _flash_tween: Tween
 var _wipe_material: ShaderMaterial
 ## 按键说明的正文与显隐开关分开存：H 只切开关，不会把文本丢掉。
@@ -96,6 +120,9 @@ var _card_nickname_label: Label
 ## 当前昵称（左上条与卡内状态条共用同一份；set_user_name 幂等更新）。
 var _nickname := ""
 
+## v4.2 聊天数据源：最近 CHAT_MAX_ROWS 条消息行（结构同 messages 响应）。
+var _chat_rows: Array = []
+
 
 func _ready() -> void:
 	_flash.color = Color(1.0, 1.0, 1.0, 0.0)
@@ -128,6 +155,20 @@ func _ready() -> void:
 	var account := AccountStore.read_account()
 	if not account.is_empty():
 		set_user_name(str(account.get("UserName", "")))
+	# v4.2：v1.13 的「tscn 编辑器预览占位」同样适用于聊天面板与断线覆盖层，
+	# 运行时首帧必须关掉，否则会闪一帧空面板 / 覆盖层。
+	if _chat_panel != null:
+		_chat_panel.visible = false
+	if _disconnect_overlay != null:
+		_disconnect_overlay.visible = false
+	if _chat_send != null:
+		_chat_send.pressed.connect(_on_chat_send_pressed)
+	if _chat_input != null:
+		_chat_input.text_submitted.connect(_on_chat_text_submitted)
+	if _disconnect_retry != null:
+		_disconnect_retry.pressed.connect(_on_disconnect_retry_pressed)
+	if _disconnect_quit != null:
+		_disconnect_quit.pressed.connect(_on_disconnect_quit_pressed)
 
 
 ## 把 tscn 烘焙的 4 条状态条接成 {root, fill, width} 字典（_set_bar_ratio 用）。
@@ -459,6 +500,145 @@ func set_user_name(name: String) -> void:
 		_card_nickname_label.visible = clean != ""
 
 
+# ---------------------------------------------------------------- 世界聊天（v4.2）
+
+## 开关聊天面板。world_base 通过 chat_visibility_changed 锁玩家 / 切鼠标捕获。
+func toggle_chat() -> void:
+	if _chat_panel == null:
+		return
+	set_chat_open(not chat_open)
+
+
+## 直接设置聊天面板开合。打开时清空输入框（不残留上一条半输入的草稿）。
+func set_chat_open(open: bool) -> void:
+	if _chat_panel == null or chat_open == open:
+		return
+	chat_open = open
+	_chat_panel.visible = open
+	if open:
+		if _chat_input != null:
+			_chat_input.clear()
+			_chat_input.grab_focus()
+	else:
+		if _chat_input != null:
+			_chat_input.release_focus()
+	chat_visibility_changed.emit(open)
+
+
+## 聊天面板是否打开（world_base 判断「要不要锁玩家」时读它）。
+func is_chat_open() -> bool:
+	return chat_open
+
+
+## 把一批新消息追加进聊天列表（net_sync.chat_updated → world_base → 这里）。
+## 行结构与 messages 响应一致：{id, sender_name, body}。
+## 内部维持一份纯数据 _chat_rows（上限 CHAT_MAX_ROWS），每次变更后整段重绘
+## RichTextLabel —— 聊天 1Hz 才来一批，全量重绘的代价可忽略，且永远不越界。
+func chat_append_messages(rows: Array) -> void:
+	if rows.is_empty():
+		return
+	_chat_rows.append_array(rows)
+	_chat_trim_rows()
+	_rerender_chat()
+
+
+## 清空并重填聊天全部历史（world_base 在面板打开时补拉一次历史用）。
+## 打开面板瞬间先清空，再把 fetch_chat 拉到的全量重放，避免重复。
+func chat_set_history(rows: Array) -> void:
+	_chat_rows = rows.duplicate()
+	_chat_trim_rows()
+	_rerender_chat()
+
+
+## 行数上限：只留最近 CHAT_MAX_ROWS 条（与服务端单批上限同一量级，窗口够用）。
+func _chat_trim_rows() -> void:
+	if _chat_rows.size() > CHAT_MAX_ROWS:
+		_chat_rows = _chat_rows.slice(_chat_rows.size() - CHAT_MAX_ROWS)
+
+
+## 把 _chat_rows 整段重绘进 RichTextLabel（bbcode：[color] 高亮名字，正文原样）。
+func _rerender_chat() -> void:
+	if _chat_log == null:
+		return
+	_chat_log.clear()
+	for row in _chat_rows:
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		var name := str(row.get("sender_name", "")).strip_edges()
+		if name == "":
+			name = str(row.get("sender_id", "?"))
+		var body := str(row.get("body", "")).strip_edges()
+		_chat_log.append_text(
+			"[color=#e8b84b]%s[/color]  %s\n" % [_tag_text(name), _tag_text(body)]
+		)
+
+
+## 发送按钮被点：把输入框内容交给 world_base（chat_send_requested → net_sync.send_chat）。
+## 输入框原文进 net_sync 前不 trim，服务端会裁；这里只判断非空。
+func _on_chat_send_pressed() -> void:
+	if _chat_input == null:
+		return
+	var text := _chat_input.text
+	if text.strip_edges() == "":
+		return
+	chat_send_requested.emit(text)
+	_chat_input.clear()
+	_chat_input.grab_focus()
+
+
+## 输入框回车（text_submitted 就是回车）：与发送按钮同一路径。
+func _on_chat_text_submitted(text: String) -> void:
+	if text.strip_edges() == "":
+		return
+	chat_send_requested.emit(text)
+	if _chat_input != null:
+		_chat_input.clear()
+
+
+## 把用户输入里可能被当 bbcode 的字符转义掉（[ ]），防止玩家消息变样式。
+## 不能链式 replace：`[`→`[lb]` 生成的 `]` 会再被 `]`→`[rb]` 二次命中（`a[lb]1]b`
+## 变成 `a[lb[rb]1[rb]b`）。用控制字符做两段占位，一轮替换互不干扰。
+## 不用 String 转义字面量（GDScript 4 无 \xNN），用 char() 造码点。
+static func _tag_text(s: String) -> String:
+	var esc_l := char(1)
+	var esc_r := char(2)
+	var out := str(s).replace("[", esc_l).replace("]", esc_r)
+	return out.replace(esc_l, "[lb]").replace(esc_r, "[rb]")
+
+
+# ---------------------------------------------------------------- 断线覆盖层（v4.2）
+
+## 断线重连窗口耗尽：弹全屏覆盖层，**禁止继续游玩**（需求2：不允许单机降级）。
+## 由 world_base 收到 net_sync.connection_lost 后调用。
+func show_disconnect_overlay() -> void:
+	if _disconnect_overlay == null or disconnect_overlay_visible:
+		return
+	disconnect_overlay_visible = true
+	_disconnect_overlay.visible = true
+	# 键盘输入全部由覆盖层的「重新连接 / 退出游戏」按钮决定，这里不抢焦点。
+
+
+## 重连成功：收回覆盖层。由 world_base 收到 net_sync.connection_restored 后调用。
+func hide_disconnect_overlay() -> void:
+	if _disconnect_overlay == null or not disconnect_overlay_visible:
+		return
+	disconnect_overlay_visible = false
+	_disconnect_overlay.visible = false
+
+
+func _on_disconnect_retry_pressed() -> void:
+	disconnect_retry_requested.emit()
+
+
+func _on_disconnect_quit_pressed() -> void:
+	get_tree().quit()
+
+
+## 覆盖层是否显示（world_base 判断「要不要锁玩家」时读它，锁 + 覆盖一起上）。
+func is_disconnect_overlay_visible() -> bool:
+	return disconnect_overlay_visible
+
+
 ## 弹一条战斗短提示（命中 / 未命中 / 复活）。good=false 用告警色，其余用正常色。
 ## 同一条提示会被后来的覆盖（不排队），连点攻击时不会堆一屏字。
 func show_toast(text: String, good: bool = true, duration: float = TOAST_HOLD) -> void:
@@ -493,6 +673,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		_hint_shown = not _hint_shown
 		_apply_hint()
 		get_viewport().set_input_as_handled()
+
+
+## 聊天面板打开时整屏铺着一层半透明遮罩（+ LineEdit 锁住键盘焦点），
+## 这时候 Esc 应该关聊天，而不是去开角色面板 / 触发其它快捷键。
+## 用 _input（GUI 之前）抢先吃掉，避免 LineEdit 聚焦后 Esc 只释放焦点不关面板。
+func _input(event: InputEvent) -> void:
+	if not chat_open or _chat_panel == null or not _chat_panel.visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key := event as InputEventKey
+		if key.physical_keycode == KEY_ESCAPE:
+			set_chat_open(false)
+			get_viewport().set_input_as_handled()
 
 
 ## 设置按键说明的正文（按 H 才看得到；正文为空则无论如何都隐藏）。

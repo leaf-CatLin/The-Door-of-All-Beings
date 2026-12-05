@@ -135,14 +135,123 @@ func _on_combat_message(text: String, good: bool) -> void:
 		_hud.call("show_toast", text, good)
 
 
+# ---------------------------------------------------------------- 世界聊天（v4.2）
+
+## 增量新消息 → HUD 聊天列表（net_sync.chat_updated 的负载是本次新增的行）。
+func _on_chat_updated(messages: Array) -> void:
+	if _hud != null and _hud.has_method("chat_append_messages"):
+		_hud.call("chat_append_messages", messages)
+
+
+## 用户在聊天面板按了发送：交给联机层，失败弹一句人话（不要自动重发，
+## 服务端同报文去重，重发只会拿到 DUPLICATE_REQUEST）。
+func _on_chat_send_requested(text: String) -> void:
+	if _net_sync == null or not _net_sync.has_method("send_chat"):
+		return
+	var res: Dictionary = await _net_sync.send_chat(text)
+	if not bool(res.get("ok", false)):
+		var msg := str(res.get("message", "发送失败")).strip_edges()
+		if _net_sync.has_method("explain"):
+			msg = str(_net_sync.call("explain", res, msg))
+		if _hud != null and _hud.has_method("show_toast"):
+			_hud.call("show_toast", "聊天发送失败：" + msg, false)
+
+
+## 聊天面板开合：开着时锁玩家输入（不能边打字边跑）+ 释放鼠标（要点输入框），
+## 关掉时解锁恢复。断线覆盖层在显示时也走同一套锁。
+func _on_chat_visibility_changed(open: bool) -> void:
+	if open:
+		_lock_input()
+	else:
+		_unlock_input()
+
+
+## 打开聊天面板时 world_base 主动补拉一次历史（主循环的增量拉取只给新消息，
+## 面板打开瞬间要看到最近的聊天记录）。
+func open_chat() -> void:
+	if _hud != null and _hud.has_method("toggle_chat"):
+		_hud.call("toggle_chat")
+		if bool(_hud.call("is_chat_open")) and _net_sync != null \
+				and _net_sync.has_method("fetch_chat"):
+			await _net_sync.fetch_chat()
+			if _hud != null and _hud.has_method("chat_set_history"):
+				_hud.call("chat_set_history", _net_sync.call("chat_messages"))
+
+
+# ---------------------------------------------------------------- 断线覆盖层（v4.2）
+
+## 重连窗口耗尽：HUD 全屏覆盖「无法连接服务器」，锁玩家（禁止游玩）。
+## **不允许降级单机**（需求2），玩家只能点「重新连接」或「退出游戏」。
+func _on_connection_lost() -> void:
+	# 断线时刻聊天面板若还开着（半透明遮罩在覆盖层下面就露馅了），先关掉。
+	if _hud != null and _hud.has_method("is_chat_open") \
+			and bool(_hud.call("is_chat_open")) \
+			and _hud.has_method("set_chat_open"):
+		_hud.call("set_chat_open", false)
+	if _hud != null and _hud.has_method("show_disconnect_overlay"):
+		_hud.call("show_disconnect_overlay")
+	_lock_input()
+
+
+## 重连成功：收回覆盖层 + 解锁玩家。
+func _on_connection_restored() -> void:
+	if _hud != null and _hud.has_method("hide_disconnect_overlay"):
+		_hud.call("hide_disconnect_overlay")
+	_unlock_input()
+
+
+## 覆盖层「重新连接」按钮 → 联机层再跑一轮重连。
+func _on_disconnect_retry_requested() -> void:
+	if _net_sync != null and _net_sync.has_method("retry_connection"):
+		_net_sync.call("retry_connection")
+
+
+## 锁玩家输入（聊天面板开 / 断线覆盖显示时）：人物不能动、视角不能转。
+func _lock_input() -> void:
+	if _player != null and _player.has_method("set_input_locked"):
+		_player.call("set_input_locked", true)
+	_apply_mouse_mode()
+
+
+## 解锁玩家输入（聊天面板关 / 断线覆盖收回时）。断线恢复后服务端 state
+## 会继续权威下发，本地锁只是 UI 用，不冲突。
+func _unlock_input() -> void:
+	if _player != null and _player.has_method("set_input_locked"):
+		_player.call("set_input_locked", false)
+	_apply_mouse_mode()
+
+
+## 鼠标捕获模式：角色面板开 / 聊天面板开 / 断线覆盖显示时都得释放鼠标
+## （要点按钮 / 输入框），否则切到 MOUSE_MODE_VISIBLE；其余时间捕获。
+func _apply_mouse_mode() -> void:
+	if _touch != null:
+		return
+	Input.mouse_mode = (Input.MOUSE_MODE_VISIBLE if _ui_layer_blocking_input()
+		else Input.MOUSE_MODE_CAPTURED)
+
+
+## 是否有全屏 / 半屏 UI 挡着游戏操作（角色面板 / 聊天面板 / 断线覆盖）。
+## 此时鼠标要留给 UI，任何「点击 = 攻击」/「点击 = 捕获鼠标」都得让路。
+func _ui_layer_blocking_input() -> bool:
+	if _panel != null and _panel.has_method("is_open") and bool(_panel.call("is_open")):
+		return true
+	if _hud != null and _hud.has_method("is_chat_open") and bool(_hud.call("is_chat_open")):
+		return true
+	if _hud != null and _hud.has_method("is_disconnect_overlay_visible") \
+			and bool(_hud.call("is_disconnect_overlay_visible")):
+		return true
+	return false
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		# 触屏平台不做鼠标捕获（触摸会被模拟成鼠标点击，误触发捕获）。
 		if _touch == null:
 			var click := event as InputEventMouseButton
 			if click.pressed:
-				# 面板展开时不接攻击 / 不抢鼠标：鼠标要留给按钮点击
-				if _panel != null and _panel.has_method("is_open") and bool(_panel.call("is_open")):
+				# 面板展开 / 聊天打开 / 断线覆盖时不接攻击、不抢鼠标：
+				# 鼠标要留给按钮点击与聊天输入。
+				if _ui_layer_blocking_input():
 					return
 				if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 					if click.button_index == MOUSE_BUTTON_LEFT:
@@ -155,6 +264,21 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventKey:
 		var key := event as InputEventKey
+		# 断线覆盖时除了「重连 / 退出」按钮什么都不许按（纯 UI 挡住游戏，键盘全让路）。
+		if _hud != null and _hud.has_method("is_disconnect_overlay_visible") \
+				and bool(_hud.call("is_disconnect_overlay_visible")):
+			return
+		# 聊天面板打开时（输入框聚焦）Q/E/Esc 等游戏快捷键不响应，
+		# 但 Esc 关聊天由 hud._input 处理，这里不需要额外分支。
+		if _hud != null and _hud.has_method("is_chat_open") \
+				and bool(_hud.call("is_chat_open")) and key.physical_keycode != KEY_ENTER:
+			return
+		# v4.2 世界聊天：回车开关聊天面板（输入框聚焦时回车给发送，这里收不到）。
+		if key.pressed and not key.echo and key.physical_keycode == KEY_ENTER:
+			if _net_sync != null:
+				open_chat()
+				get_viewport().set_input_as_handled()
+			return
 		# Q = 复活最近的濒死者（v1.5 从 E 挪过来，E 让给面板）
 		if key.pressed and not key.echo and key.physical_keycode == KEY_Q:
 			_try_revive()
@@ -227,6 +351,21 @@ func _setup_net_sync() -> void:
 	# 战斗反馈（命中部位 / 伤害 / 未命中原因）从联机层一路弹到 HUD 下方的一条短提示。
 	if _net_sync.has_signal("combat_message"):
 		_net_sync.connect("combat_message", _on_combat_message)
+	# v4.2 世界聊天：增量新消息 → HUD 聊天列表；面板发送 / 补拉 → 联机层。
+	if _net_sync.has_signal("chat_updated"):
+		_net_sync.connect("chat_updated", _on_chat_updated)
+	# v4.2 断线：重连窗口耗尽 → 全屏覆盖禁止游玩（需求2：不允许单机降级）。
+	if _net_sync.has_signal("connection_lost"):
+		_net_sync.connect("connection_lost", _on_connection_lost)
+	if _net_sync.has_signal("connection_restored"):
+		_net_sync.connect("connection_restored", _on_connection_restored)
+	# 聊天面板按钮 / 输入框的事件反过来接回联机层。
+	if _hud != null and _hud.has_signal("chat_send_requested"):
+		_hud.connect("chat_send_requested", _on_chat_send_requested)
+	if _hud != null and _hud.has_signal("chat_visibility_changed"):
+		_hud.connect("chat_visibility_changed", _on_chat_visibility_changed)
+	if _hud != null and _hud.has_signal("disconnect_retry_requested"):
+		_hud.connect("disconnect_retry_requested", _on_disconnect_retry_requested)
 	_net_sync.setup(_player, self)
 
 

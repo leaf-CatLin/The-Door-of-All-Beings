@@ -42,6 +42,10 @@ var _pitch_degrees: float = 0.0
 var frozen: bool = false
 ## 旁观：无实体、可自由飞行、不受物理影响（死亡 30 分钟窗口）。
 var spectating: bool = false
+## 输入锁（客户端全屏 UI 用：聊天面板打开 / 断线禁止游玩覆盖）。
+## 区别于服务端权威的 frozen：frozen 每帧被 net_sync 按 state 覆盖，
+## input_locked 是纯本地锁，不进协议、不被 state 重置；锁上时移动/跳跃/视角全停。
+var input_locked: bool = false
 
 ## 触屏控制层（方案B）。故意不写类型标注：它是自定义脚本，静态类型成 Node 会报找不到成员。
 ## 仅在移动端 / 触屏设备由 world_base.gd 注入；为 null 时本脚本完全按键鼠走。
@@ -53,6 +57,9 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	# 输入锁期间连触屏转向也不取走（增量留在缓冲里，解锁后不会突然甩视角）。
+	if input_locked:
+		return
 	# 触屏转向：取走本帧累计的拖拽增量，按 touch_sensitivity 转成视角。
 	if touch_controls != null and touch_controls.has_method("take_look"):
 		var look: Vector2 = touch_controls.take_look()
@@ -61,6 +68,9 @@ func _process(_delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# 输入锁（聊天面板 / 断线覆盖）：连视角都不转，保证 UI 全屏时画面稳定。
+	if input_locked:
+		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var motion := event as InputEventMouseMotion
 		_apply_look(motion.relative.x, motion.relative.y, mouse_sensitivity)
@@ -73,6 +83,10 @@ func _apply_look(delta_x: float, delta_y: float, sensitivity: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	# 输入锁：与濒死一样原地冻结（但不受服务端 state 每帧覆盖），看 UI 时别乱动。
+	if input_locked:
+		velocity = Vector3.ZERO
+		return
 	# 旁观优先：无实体、不受物理影响，只按输入自由飞行
 	if spectating:
 		_fly(delta)
@@ -135,6 +149,17 @@ func _fly(delta: float) -> void:
 ## 濒死冻结开关（服务端判定）。
 func set_frozen(enabled: bool) -> void:
 	frozen = enabled
+	if enabled:
+		velocity = Vector3.ZERO
+
+
+## 输入锁开关（客户端全屏 UI：聊天面板 / 断线覆盖）。
+## 锁上立刻冻结并停视角；解锁恢复。与服务端权威的 frozen / spectating 独立，
+## net_sync 每帧按 state 覆盖 frozen 时不会把这里清掉。
+func set_input_locked(enabled: bool) -> void:
+	if input_locked == enabled:
+		return
+	input_locked = enabled
 	if enabled:
 		velocity = Vector3.ZERO
 
