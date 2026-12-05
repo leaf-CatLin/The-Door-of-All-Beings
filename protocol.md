@@ -2,7 +2,7 @@
 
 > 实现：`protocol.py`（解析/编码）· `server.py`（监听/帧读取）· `session.py`（长连接、会话 Token、宽限期、坐标基准）· `actions.py`（动作表）· `game.py`（热缓存/战斗/死亡）· `hitbox.py`（身体碰撞箱）· `karma.py`（红名判定）
 > 业务流程：`flows.md`（注册 / 登录 / 正常下线 / 意外断开宽限期 / 客户端重连 / 生死流转）
-> 状态：**已实现并通过冒烟测试**（`scripts/tcp_smoke_test.py`，242 项）
+> 状态：**已实现并通过冒烟测试**（`scripts/tcp_smoke_test.py`，280 项）
 
 v1.4 相对 v1.3 的三处变更（**只加语义，报文结构与哈希规则不变**）：
 
@@ -18,6 +18,14 @@ v1.4 相对 v1.3 的三处变更（**只加语义，报文结构与哈希规则�
    攻击方向由「水平前向」改为 `yaw × pitch` 的 **3D 前向**，60° 朝向锥也用同一条 3D 前向。
    `hello` 追加能力位 `"aim_pitch": true`。
 2. 其余全部不动：11 个盒子的数值、倍率、字段名、错误码 `MISS` / `NOT_FACING` / `OUT_OF_RANGE`。
+
+服务版本 **4.2.0** 的新增（**协议号仍是 1.4**：纯追加动作与表，不碰既有报文）：
+
+1. **世界聊天**（§13）：新动作 `send_msg`（发送，**需登录**，服务端落库）+ `messages`
+   （拉取，**需登录**，`since_id` 游标增量）。完全沿袭 v1.3 拉取模型 —— **服务端不推送聊天**，
+   客户端把 `messages` 塞进现有轮询批量即可；消息持久化在 `message` 表，服务端重启不丢。
+2. 新错误/行为：`send_msg` 进 `MUTATING_ACTIONS`（同秒同报文重放去重 → `E_DUPLICATE`），
+   `messages` 是只读轮询，**不参与**重放去重（避免 1s 精度误伤）。
 
 v1.3 的三处变更（继续生效）：
 
@@ -248,6 +256,8 @@ FAIL | <action> | SESSION_TOKEN_EXPIRED | Token mismatch, please use the latest 
 | `peers` | 空 | **是** | **拉取**一次在线玩家快照（取代旧 PUSH world） |
 | `world` | 空 | 否 | **拉取**一次世界元信息 + 全部物品快照 |
 | `item` | `<id>&[kind]&<x>&<y>&<z>&<yaw>[&state]` | **是** | 增/改一个世界物品 |
+| `send_msg` | `<正文>` | **是** | **发送**一条世界聊天（服务端落库，200 字截断，§13） |
+| `messages` | `<since_id>`（可空 = 0） | **是** | **拉取** `id > since_id` 的新消息（增量轮询，§13） |
 
 `state` 的 `state` 取值：`idle` / `moving` / `dead`（其他值归为 `idle`）。
 坐标绝对值上限 `100000`（非法坐标回 `BAD_PAYLOAD`）。
@@ -308,7 +318,7 @@ OK | world | {"world":{"id":"default","name":"众生之门","seed":0,"rev":5},
 ```
 OK | register | {"user_id":"ZWME-2WKQ","user_name":"勇者",
                   "player_id":"a3f1c8d2-…","player_name":"勇者","race":"elf",
-                  "server_version":"4.1.1","protocol_version":"1.4"}
+                  "server_version":"4.2.0","protocol_version":"1.4"}
 ```
 
 `login` 响应（`server_push=false` / `push_hz=0`，并回写 `session_token`）：
@@ -318,7 +328,7 @@ OK | login | {"user_id":"ZWME-2WKQ","user_name":"勇者",
               "player_id":"a3f1c8d2-…","player_name":"勇者","race":"human",
               "pos_x":12.5,"pos_y":1.65,"pos_z":-8.0,"coord_base":"head","yaw":90.0,
               "server_push":false,"push_hz":0,"session_token":"9f2c…(32 hex)",
-              "server_version":"4.1.1","protocol_version":"1.4"}
+              "server_version":"4.2.0","protocol_version":"1.4"}
 ```
 
 > `pos_x/pos_y/pos_z/yaw` 是该玩家**上次退出的存档位置**（`enter_world` 已从库/缓存恢复），
@@ -358,7 +368,7 @@ OK | logout | {"authenticated":false,"saved":true,"user_id":"ZWME-2WKQ"}
 ```
 OK | device | {"device_id":"ab12…","length":1024,"issued_at":1761379200,
                 "known":true,"stored":true,"account":{"user_id":"ZWME-2WKQ","user_name":"勇者"},
-                "server_version":"4.1.1","protocol_version":"1.4"}
+                "server_version":"4.2.0","protocol_version":"1.4"}
 ```
 
 `account` 为 `null` 表示这台设备还没绑账号 → 走 `check_name` + `register`。
@@ -388,7 +398,7 @@ C→S  TheDoorOfBings | 1.4 | 1761379200 | none | 0.2.0 | windows | zh_CN
       |  |
      <64hex> | <64hex>          ← 首条 hello 无 token（第 3 行 2 段），哈希覆盖头+正文
 
-S→C  OK | hello | {"magic":"TheDoorOfBings","server_version":"4.1.1","protocol_version":"1.4",
+S→C  OK | hello | {"magic":"TheDoorOfBings","server_version":"4.2.0","protocol_version":"1.4",
                     "server_push":false,"push_hz":0,"autosave_interval":60,"device_id_length":1024,
                     "user_name_max_len":24,"session_token":"9f2c…(32 hex)",
                     "actions":["assets","attack","check_name","device","hello","item","login","logout",
@@ -402,7 +412,7 @@ C→S  … device |
 
 S→C  OK | device | {"device_id":"ab12…(2048 hex)","length":1024,"issued_at":1761379200,
                      "known":false,"stored":false,"account":null,
-                     "server_version":"4.1.1","protocol_version":"1.4"}
+                     "server_version":"4.2.0","protocol_version":"1.4"}
 
 C→S  … check_name | 勇者
      9f2c…(token) | <device_hex> | 
@@ -416,7 +426,7 @@ C→S  … register | 勇者&elf&a3f1c8d2-…
 
 S→C  OK | register | {"user_id":"ZWME-2WKQ","user_name":"勇者",
                        "player_id":"a3f1c8d2-…","player_name":"勇者","race":"elf",
-                       "server_version":"4.1.1","protocol_version":"1.4"}
+                       "server_version":"4.2.0","protocol_version":"1.4"}
 
 C→S  … state | 12.5&1.65&-8&180&77&moving&33&44&-12;;peers |
      9f2c…(token) |  |
@@ -456,14 +466,14 @@ S→C  OK | logout | {"authenticated":false,"saved":true,"user_id":"ZWME-2WKQ"}
 | 路径 | 说明 |
 |---|---|
 | `GET /` | 服务名与版本 |
-| `GET /api/v1/endpoint` | `{"tcp":{"host":"…","port":5423},"protocol_version":"1.4","service_version":"4.1.1","transport":"tcp","encoding":"utf-8"}` |
+| `GET /api/v1/endpoint` | `{"tcp":{"host":"…","port":5423},"protocol_version":"1.4","service_version":"4.2.0","transport":"tcp","encoding":"utf-8"}` |
 | `GET /game/api` | 同上（旧路径，过渡期保留） |
 | `GET /healthz` | 健康检查（仅 HTTP 服务自身，不含游戏服状态） |
 
 `host` / `port` 来自 server 组件的 `.env`（`HOST` / `PORT`），需与本组件的实际监听地址一致。
 
 > ⚠️ 下发版本号写死在 server 组件的 `config.py`（`PROTOCOL_VERSION` / `SERVICE_VERSION`），
-> 该分支若仍是旧值，**需要跟着改成 `1.4` / `4.1.1`**，否则客户端会拿到旧的兼容提示。
+> 该分支若仍是旧值，**需要跟着改成 `1.4` / `4.2.0`**，否则客户端会拿到旧的兼容提示。
 > 协议本身向后兼容（v1.4 服务端仍接受 v1.0~v1.3 报文），不影响连入。
 
 ---
@@ -652,4 +662,64 @@ OK | attack | {"ok":true,"target":"ZWME-2WKQ","part":"head","multiplier":2.0,"da
 > 取不到的字段落默认值（`race='human'` / `faction='common'` / `is_boss=False`），
 > 所以本期"人类杀人类"必定触发。结算点只在 `game._resolve_timers` 的 `died` 分支
 > （濒死窗口结束、判真死亡），`revive` 成功路径不碰红名。
+
+---
+
+## 13. 世界聊天（v4.2：发送 / 拉取，服务端参与 + 落库）
+
+聊天完全沿袭 **v1.3 拉取模型**：服务端**不推送**聊天帧，客户端把 `messages`
+塞进现有的轮询批量（和 `state` / `peers` 一起，一条报文多个动作），
+服务端只回答「**我这条之后有什么新消息**」。消息持久化在 `message` 表，
+服务端重启后历史依然可拉。
+
+### 13.1 `send_msg`：发送（需登录）
+
+```
+C→S  send_msg | 大家好我是勇者
+S→C  OK | send_msg | {"id":7,"sender_id":"ZWME-2WKQ","sender_name":"勇者",
+                      "body":"大家好我是勇者","created_at":1761379200}
+```
+
+* payload = **消息正文**（原始文本）；去首尾空白后为空 → `FAIL BAD_PAYLOAD`；
+* 正文超过 **200 字符**会被**截断**到 200（社交安全阈值，防单条刷屏）；
+* 发送者必须是已认证会话（否则 `FAIL NOT_AUTHENTICATED`）；
+* `sender_name` 是**发送时刻**的角色名快照（改名不回写历史）；
+* 属于 **变更动作**（`server.py::MUTATING_ACTIONS`）：同一会话同一秒重发
+  同一条报文 → `FAIL DUPLICATE`（防卡顿重试刷屏）。
+
+### 13.2 `messages`：增量拉取（需登录）
+
+```
+C→S  messages | 3
+S→C  OK | messages | {"messages":[{"id":4,"sender_id":"…","sender_name":"法师",
+                                   "body":"报到","created_at":1761379201},
+                                  {"id":5,"sender_id":"…","sender_name":"勇者",
+                                   "body":"收到","created_at":1761379203}],
+                      "since_id":5,"has_more":false}
+```
+
+* payload = **`since_id`** 游标（可空 / 空串 = `0`，即从头拉）：
+  返回 `id > since_id` 的新消息；客户端把本批最后一条 `id` 存下来，
+  下一轮传回去就是增量；
+* 返回按 **id 升序**，单批最多 **200 条**；`has_more=true` 说明还有更多
+  （可继续用 `since_id` 连拉，直到 `has_more=false` 追平）；
+* 未认证 → `FAIL NOT_AUTHENTICATED`；`since_id` 非整数 → `FAIL BAD_PAYLOAD`；
+* 属于 **只读动作**（**不能**进 `MUTATING_ACTIONS`）：轮询天然重复，
+  1s 精度的重放去重会把同秒的两次拉取误判为 `DUPLICATE`，所以**不拦**。
+
+### 13.3 持久化与配额
+
+| 位置 | 说明 |
+|---|---|
+| `message` 表 | `id BIGSERIAL PK`（单调递增，聊天游标）/ `world_id` / `sender_id`（外键 users）/ `sender_name`（快照）/ `body` / `created_at`；索引 `(world_id, id)` |
+| 保留窗口 | 服务端只保证**最近 200 条**可完整拉回（SQL 端 `LIMIT 200`、内存端同样裁剪）；更早的 `send_msg` 仍落库，但 `messages` 从 `0` 拉起时只回最新 200 条 |
+| 权限 | 需登录；不可私聊、不可 @、不可删改——本期只有一个世界频道，按 `world_id` 隔离（默认 `default`） |
+
+### 13.4 客户端建议
+
+1. 把 `messages|last_id` **加进现有批量**：`state` + `peers` + `messages` 一条报文
+   （v1.3 批量多 action，按序回多条帧），不额外消耗往返；
+2. `last_id` 初始为 `0`，每次收到 `OK messages` 后更新为响应的 `since_id`；
+3. `send_msg` 失败时**不重发**（`DUPLICATE` 说明服务端已收到过），提示用户即可；
+4. 断线重连成功后，`last_id` 保持原值继续增量拉（`id` 全局递增，不会漏）。
 

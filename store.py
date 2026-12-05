@@ -270,6 +270,29 @@ class Store:
         """落库世界元信息 + 实体；返回 ``{"written": n, "stale": [...]}``。"""
         raise NotImplementedError
 
+    # --- message（世界聊天，v4.2）---------------------------------------
+    def append_message(
+        self,
+        sender_id: str,
+        sender_name: str,
+        body: str,
+        world_id: str = DEFAULT_WORLD,
+    ) -> dict:
+        """追加一条世界消息并提交，返回落库后的行（含自增 ``id``）。
+
+        ``body`` 由调用方（actions.py）先限长，本层不负责裁剪；
+        ``sender_name`` 是发送时刻的角色名快照（重命名不回改历史）。
+        """
+        raise NotImplementedError
+
+    def messages_since(self, since_id: int, limit: int = 200, world_id: str = DEFAULT_WORLD) -> list[dict]:
+        """拉取 ``world_id`` 里 ``id > since_id`` 的最新 ``limit`` 条，按 id 升序。
+
+        ``since_id <= 0`` 表示从头拉（初期最多返回最新 200 条）。
+        返回行的键：id / sender_id / sender_name / body / created_at。
+        """
+        raise NotImplementedError
+
     def ping(self) -> bool:
         return True
 
@@ -573,6 +596,40 @@ class PostgresStore(Store):
                     stale.append(_text(item.get("id")))
         return {"written": written, "stale": stale}
 
+    # --- message（v4.2 世界聊天）----------------------------------------
+    def append_message(
+        self,
+        sender_id: str,
+        sender_name: str,
+        body: str,
+        world_id: str = DEFAULT_WORLD,
+    ) -> dict:
+        with self.db.conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO message (world_id, sender_id, sender_name, body)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, sender_id, sender_name, body, created_at
+                """,
+                (world_id, sender_id, sender_name, body),
+            )
+            row = cur.fetchone()
+        return dict(row) if row else {}
+
+    def messages_since(self, since_id: int, limit: int = 200, world_id: str = DEFAULT_WORLD) -> list[dict]:
+        with self.db.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, sender_id, sender_name, body, created_at
+                FROM message
+                WHERE world_id = %s AND id > %s
+                ORDER BY id ASC
+                LIMIT %s
+                """,
+                (world_id, int(since_id), max(1, int(limit))),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
     def ping(self) -> bool:
         return bool(self.db.ping())
 
@@ -617,6 +674,8 @@ class MemoryStore(Store):
         self._players: dict[str, dict] = {}      # user_id  -> player 行
         self._world: dict[str, dict] = {}        # world_id -> world 行
         self._items: dict[str, dict] = {}        # item_id  -> world_item 行
+        self._messages: list[dict] = []          # 世界聊天（v4.2，自增 id）
+        self._message_seq = 0
         self._world.setdefault(DEFAULT_WORLD, {
             "id": DEFAULT_WORLD, "name": "众生之门", "seed": 0, "rev": 0,
         })
@@ -811,6 +870,41 @@ class MemoryStore(Store):
                 self._items[item_id] = dict(item)
                 written += 1
         return {"written": written, "stale": stale}
+
+    # --- message（v4.2 世界聊天）----------------------------------------
+    def append_message(
+        self,
+        sender_id: str,
+        sender_name: str,
+        body: str,
+        world_id: str = DEFAULT_WORLD,
+    ) -> dict:
+        with self._lock:
+            self._message_seq += 1
+            row = {
+                "id": self._message_seq,
+                "world_id": world_id,
+                "sender_id": sender_id,
+                "sender_name": sender_name,
+                "body": body,
+                "created_at": time.time(),
+            }
+            # 与 SQL 端 `messages_since` 一致：每个世界只保留最近 200 条；
+            # 其他世界的消息原样保留（不混入裁剪）。
+            same_world = [m for m in self._messages
+                          if m.get("world_id") == world_id]
+            self._messages = [m for m in self._messages
+                              if m.get("world_id") != world_id]
+            self._messages.extend(same_world[-199:])
+            self._messages.append(row)
+            return dict(row)
+
+    def messages_since(self, since_id: int, limit: int = 200, world_id: str = DEFAULT_WORLD) -> list[dict]:
+        with self._lock:
+            out = [m for m in self._messages
+                   if m.get("world_id") == world_id and m.get("id", 0) > int(since_id)]
+        out = out[-max(1, int(limit)):]
+        return [dict(m) for m in out]
 
     def dump(self) -> dict:
         """测试用：导出全部内存状态。"""

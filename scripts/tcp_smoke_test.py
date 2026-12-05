@@ -19,6 +19,9 @@
    coord_base='feet' 旧行的一次性迁移。
    **4.1.1 新增**：`state` 第 9 段 `pitch` 的俯仰瞄准（平射爆头 / 低头打躯干 / 抬头 MISS /
    缺省与非法值等价于 0）。
+   **4.2.0 新增**：世界聊天 —— `send_msg`（服务端参与、落库、200 字截断）/ `messages`
+   （`since_id` 游标拉取，按 id 升序，单批 ≤200）／认证门槛 / 变更动作重放去重
+   （send_msg 同报文去重，messages 读动作不误伤）。
 
 退出码 0 = 全绿。
 """
@@ -281,7 +284,8 @@ def run(verbose: bool = False) -> int:
             actions = r.data.get("actions") or []
             for wanted in ("device", "check_name", "register", "login", "logout",
                            "state", "peers", "world", "item",
-                           "races", "attack", "revive", "assets"):
+                           "races", "attack", "revive", "assets",
+                           "send_msg", "messages"):
                 t.check(wanted in actions, f"动作表包含 {wanted}")
         r = b.hello()
         t.check(a.token != b.token, "两条连接的 token 应不同")
@@ -291,7 +295,7 @@ def run(verbose: bool = False) -> int:
         t.check(r is not None and r.ok, "hello 应 OK")
         if r is not None and r.ok:
             t.eq(r.data.get("protocol_version"), "1.4", "协议版本升到 1.4")
-            t.eq(r.data.get("server_version"), "4.1.1", "服务版本 4.1.1")
+            t.eq(r.data.get("server_version"), "4.2.0", "服务版本 4.2.0")
             t.eq(r.data.get("coord_base"), "head", "协议坐标基准 = 头部")
             t.eq(r.data.get("coord_base_applied"), "head", "0.2.0 客户端实际按 head")
             t.eq(r.data.get("hitboxes"), True, "服务端启用身体碰撞箱")
@@ -502,6 +506,102 @@ def run(verbose: bool = False) -> int:
         r = b.call("peers")
         ids = {p.get("user_id") for p in ((r.data or {}).get("players") or [])} if r else set()
         t.check(a.user_id in ids and b.user_id in ids, f"双方应互相可见 ids={ids}")
+
+        # ------------------------------------------------------------------
+        t.case("消息：未认证的 send_msg / messages 被拒")
+        anon = Client(host, port)
+        extra.append(anon)
+        anon.hello()
+        r = anon.call("send_msg", "你好")
+        t.check(r is not None and r.kind == "FAIL", "未登录发消息应失败")
+        if r is not None:
+            t.eq(r.code, protocol.E_NOT_AUTHENTICATED, "错误码")
+        r = anon.call("messages", "0")
+        t.check(r is not None and r.kind == "FAIL", "未登录拉消息应失败")
+        if r is not None:
+            t.eq(r.code, protocol.E_NOT_AUTHENTICATED, "错误码")
+
+        t.case("消息：空正文被拒")
+        r = a.call("send_msg", "   ")
+        t.check(r is not None and r.kind == "FAIL", "空白正文应失败")
+        if r is not None:
+            t.eq(r.code, protocol.E_BAD_PAYLOAD, "错误码")
+
+        t.case("消息：send_msg 落库并回显（服务端参与）")
+        r = a.call("send_msg", "大家好，我是勇者")
+        t.check(r is not None and r.ok, f"发送应 OK got={r}")
+        if r is not None and r.ok:
+            msg_id1 = r.data.get("id")
+            t.check(isinstance(msg_id1, int) and msg_id1 > 0, f"应回自增 id got={msg_id1!r}")
+            t.eq(r.data.get("sender_id"), a.user_id, "sender_id")
+            t.eq(r.data.get("sender_name"), "勇者", "sender_name")
+            t.eq(r.data.get("body"), "大家好，我是勇者", "body")
+
+        t.case("消息：超长正文截断到 200 字符")
+        r = a.call("send_msg", "长" * 500)
+        t.check(r is not None and r.ok, "超长发送应 OK（截断）")
+        if r is not None and r.ok:
+            t.eq(len(r.data.get("body", "")), 200, "截断到 200 字符")
+            t.eq(r.data.get("body"), "长" * 200, "截断内容")
+
+        t.case("消息：B 发送，A 用游标只拉新消息")
+        r = b.call("send_msg", "法师报到")
+        t.check(r is not None and r.ok, "B 发送应 OK")
+        t.check(r is not None and r.data.get("sender_id") == b.user_id, "B 的 sender_id")
+        t.check(r is not None and r.data.get("sender_name") == "法师", "B 的 sender_name")
+        if r is not None and r.ok:
+            since = r.data.get("id")
+        else:
+            since = 0
+
+        # 从最小 id 拉：应三连升序（勇者 / 勇者截断 / 法师）
+        r = a.call("messages", "0")
+        t.check(r is not None and r.ok, "messages 全量拉取应 OK")
+        rows = (r.data or {}).get("messages") if r is not None else []
+        if r is not None and r.ok:
+            t.eq(len(rows), 3, "应有 3 条（1 勇者 + 1 截断 + 1 法师）")
+            t.check(all(rows[i]["id"] < rows[i + 1]["id"] for i in range(len(rows) - 1)),
+                    "应按 id 升序")
+            t.eq(rows[0].get("sender_id"), a.user_id, "第 1 条是勇者")
+            t.eq(rows[2].get("sender_id"), b.user_id, "第 3 条是法师")
+        # 游标 = 最新 id：拉不到更早的
+        r = a.call("messages", str(since))
+        t.check(r is not None and r.ok, "游标拉取应 OK")
+        if r is not None and r.ok:
+            t.eq(len((r.data or {}).get("messages") or []), 0, "游标之后无新消息")
+            t.eq((r.data or {}).get("since_id"), since, "since_id 回显游标")
+            t.eq((r.data or {}).get("has_more"), False, "has_more 应 False")
+
+        t.case("消息：messages 读动作不被重放去重误伤")
+        # 读动作不在 MUTATING_ACTIONS：同秒内两次相同拉取都应 OK（各自返回数据）
+        packet = protocol.build_request(
+            "messages", "0", a.device_id, a.user_id, session_token=a.token
+        )
+        a.send_raw(packet)
+        r1 = a.read_frame()
+        a.send_raw(packet)
+        r2 = a.read_frame()
+        t.check(r1 is not None and r1.ok, "第一次拉取应 OK")
+        t.check(r2 is not None and r2.ok, f"第二次同秒拉取也应 OK（不被误判重放）got={r2}")
+
+        t.case("消息：send_msg 属于变更动作，同报文重发被去重")
+        packet = protocol.build_request(
+            "send_msg", "重复测试", a.device_id, a.user_id, session_token=a.token
+        )
+        a.send_raw(packet)
+        r1 = a.read_frame()
+        a.send_raw(packet)
+        r2 = a.read_frame()
+        t.check(r1 is not None and r1.ok, "第一次发送应 OK")
+        t.check(r2 is not None and r2.kind == "FAIL", "同报文第二发应被拒")
+        if r2 is not None:
+            t.eq(r2.code, protocol.E_DUPLICATE, "错误码 E_DUPLICATE")
+
+        t.case("消息：非整数游标被拒")
+        r = a.call("messages", "abc")
+        t.check(r is not None and r.kind == "FAIL", "非整数 since_id 应失败")
+        if r is not None:
+            t.eq(r.code, protocol.E_BAD_PAYLOAD, "错误码")
 
         t.case("未知动作")
         r = a.call("dance", "")

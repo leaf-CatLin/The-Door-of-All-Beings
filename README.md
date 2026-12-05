@@ -8,7 +8,7 @@ HTTP 发现接口已拆到独立组件 **`server`**（仓库 `server` 分支）�
 | 项 | 值 |
 |---|---|
 | 协议版本 | **1.4**（4 行竖线报文，长连接，会话 Token，**无主动推送（客户端拉取）**，头+正文联合哈希，支持批量多 action，头部坐标基准 + 部位命中 + 红名 + **俯仰瞄准 pitch**；兼容 v1.0~v1.3） |
-| 服务版本 | **4.1.1** |
+| 服务版本 | **4.2.0** |
 | TCP 游戏端口 | `TCP_PORT`（默认跟随 `PORT`，即 **5423**） |
 | 存储 | PostgreSQL（生产）/ 内存（调试与测试） |
 | 依赖 | Python 3.12 · psycopg2-binary · python-dotenv |
@@ -117,6 +117,9 @@ uv run main.py check
 真死亡后击杀者变红 + 受害者清红名、legacy(0.1.0) 脚底坐标 ±1.65m 换算、`coord_base='feet'` 旧行迁移（含幂等）。
 **4.1.1**：`hello.aim_pitch`、`state` 第 9 段 pitch 的俯仰瞄准（平射命中头部 / 低头命中躯干 /
 抬头 `MISS` / 第 9 段缺省与非法值都等价于 0）。
+**4.2.0**：世界聊天 —— `send_msg`（需登录，服务端落库、200 字截断、同报文重放去重）+
+`messages`（`since_id` 游标增量拉取，单批 ≤200，只读不禁重放）—— 客户端把 `messages`
+塞进现有轮询批量即可，服务端不推送聊天帧（详见 [`protocol.md`](protocol.md) §13）。
 
 `store_check.py` 覆盖：users 唯一冲突归类（设备 / user_id / user_name）、SAVEPOINT 回滚不污染事务、
 登录查询与活跃时间、world + world_item 落库与 **rev 门槛三态**（落后被拒 / 相等被拒 / 领先写入）、

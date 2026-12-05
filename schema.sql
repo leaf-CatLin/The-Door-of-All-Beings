@@ -162,6 +162,26 @@ ON CONFLICT (id) DO NOTHING;
 
 
 -- ---------------------------------------------------------------------------
+-- 三·五，message：世界聊天记录（v4.2 新增；服务端参与的消息收发）
+--   发送方必须已认证（sender_id 引用 users），正文按帧长度上限截断；
+--   id 单调递增（BIGSERIAL），客户端用「拉取游标」只拿 since_id 之后的新消息
+--   （v1.3 拉取模型：服务端不推送，聊天也走轮询拉取，见 protocol.md §13）。
+--   落库持久化：服务端重启后历史消息不丢；最新 200 条按 id 升序返回。
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS message (
+    id          BIGSERIAL PRIMARY KEY,                -- 单调递增，聊天游标
+    world_id    TEXT NOT NULL DEFAULT 'default'
+                REFERENCES world (id) ON DELETE CASCADE,
+    sender_id   TEXT NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,
+    sender_name TEXT NOT NULL DEFAULT '',             -- 发送时的角色名（冗余快照）
+    body        TEXT NOT NULL,                        -- 正文（服务端限长）
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS message_world_id_id_idx ON message (world_id, id);
+
+
+-- ---------------------------------------------------------------------------
 -- 四，admin：管理后台（**本期不建表**，仅记录设计意图）
 -- ---------------------------------------------------------------------------
 -- 建表时按下面的形状落（与 users 分表，不要塞进 users）：

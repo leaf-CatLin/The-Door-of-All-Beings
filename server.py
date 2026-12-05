@@ -25,11 +25,13 @@ from session import Session, SessionHub
 log = logging.getLogger(__name__)
 
 ## 只有会改变服务端状态的动作才做重放去重；
-## ping / peers / world / state 这类幂等读无需拦，否则会误伤客户端轮询。
+## ping / peers / world / state / messages 这类幂等读无需拦，否则会误伤客户端轮询。
+## 消息发送（send_msg）会写 message 表，属于变更动作，必须进重放保护：
+## 同一秒内重发同一条报文只会生效一次，防止客户端卡顿重试导致刷屏。
 ## v1.2 特别说明：`device` / `check_name` 已是纯读动作（device 不再写库、
 ## check_name 只查名字），**不能放进这个集合** —— ts 只有秒级精度，
 ## 同一秒内两次相同的只读请求会被误判为重放而回 DUPLICATE_REQUEST。
-MUTATING_ACTIONS = {"register", "item", "logout"}
+MUTATING_ACTIONS = {"register", "item", "logout", "send_msg"}
 
 ## 会话 Token 形状：secrets.token_hex(16) => 32 位 hex
 _TOKEN_CHARS = frozenset("0123456789abcdef")

@@ -681,6 +681,88 @@ def handle_item(req, session, ctx) -> bytes:
 
 
 # ---------------------------------------------------------------------------
+# 消息（v4.2 世界聊天：服务端参与的发 / 收，落库持久化）
+# ---------------------------------------------------------------------------
+
+## 单条消息正文最大长度（字符）。协议帧上限 16384 字节，
+## 但聊天不是文件传输，留个社交安全阈值，避免被一条超长消息刷屏。
+MESSAGE_BODY_MAX_LEN = 200
+
+
+@action("send_msg")
+def handle_send_msg(req, session, ctx) -> bytes:
+    """发一条世界消息（**服务端参与 + 落库**）。
+
+    payload: 消息正文（原始文本，可为空串但会被拒）。
+
+    * 必须已认证（否则 ``NOT_AUTHENTICATED``）；
+    * 正文去首尾空白后非空才收，超长截断到 ``MESSAGE_BODY_MAX_LEN``；
+    * 写入 ``message`` 表（`store.append_message`，进程重启后仍可 ``messages`` 拉回）；
+    * 回 ``{"id", "sender_id", "sender_name", "body", "created_at"}``。
+
+    属于 ``MUTATING_ACTIONS``（server.py）：同一秒内重发同一条会被去重为
+    ``DUPLICATE_REQUEST``，防止卡顿重试刷屏。
+    """
+    need = _require_auth(req, session)
+    if need is not None:
+        return need
+
+    body = (req.action_data or "").strip()
+    if not body:
+        return fail("send_msg", E_BAD_PAYLOAD, "消息不能为空")
+    if len(body) > MESSAGE_BODY_MAX_LEN:
+        body = body[:MESSAGE_BODY_MAX_LEN]
+
+    row = ctx.store.append_message(
+        session.user_id,
+        session.user_name or session.user_id,
+        body,
+    )
+    if not row:
+        return fail("send_msg", E_INTERNAL, "消息写入失败")
+    session.touch()
+    log.info("%s 发送世界消息 #%s（%d 字符）", session.describe(), row.get("id"), len(body))
+    return ok("send_msg", {
+        "id": row.get("id"),
+        "sender_id": row.get("sender_id"),
+        "sender_name": row.get("sender_name", ""),
+        "body": row.get("body", ""),
+        "created_at": row.get("created_at"),
+    })
+
+
+@action("messages")
+def handle_messages(req, session, ctx) -> bytes:
+    """拉取世界聊天记录（v1.3 拉取模型：服务端不推送，客户端轮询）。
+
+    payload: ``<since_id>``（可空 = 0）。返回 ``id > since_id`` 的新消息，按 id 升序。
+
+    * 必须已认证；
+    * ``since_id`` 是客户端本地「已收到的最新一条 id」，下轮传回来即可增量拉取；
+    * 响应 ``{"messages": [...], "since_id": <本批最后一条 id>, "has_more": bool}``；
+    * 最多返回 200 条；``has_more`` 非真说明已追上，客户端无需再连拉。
+    """
+    need = _require_auth(req, session)
+    if need is not None:
+        return need
+
+    raw_since = req.action_data.strip() or "0"
+    try:
+        since_id = int(raw_since)
+    except ValueError:
+        return fail("messages", E_BAD_PAYLOAD, "since_id 必须是整数")
+    since_id = max(0, since_id)
+
+    rows = ctx.store.messages_since(since_id, limit=200)
+    last_id = rows[-1]["id"] if rows else since_id
+    return ok("messages", {
+        "messages": rows,
+        "since_id": last_id,
+        "has_more": bool(rows) and len(rows) >= 200,
+    })
+
+
+# ---------------------------------------------------------------------------
 # 种族 / 战斗 / 生死
 # ---------------------------------------------------------------------------
 
