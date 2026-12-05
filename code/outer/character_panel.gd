@@ -321,6 +321,76 @@ func _save_settings() -> void:
 
 # ================================================================ 退出确认
 
+## 确认框字体：与面板一致的中文字体（微软雅黑系），避免默认字体中文方块。
+func _dialog_ui_font() -> Font:
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray([
+		"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+		"Noto Sans CJK SC", "Noto Sans SC", "sans-serif",
+	])
+	return font
+
+
+## 确认框面板底：复刻 tscn 里 glass_stage 的暗绿玻璃 + 圆角 16，加足不透明度保证可读。
+func _dialog_glass_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.039, 0.071, 0.055, 0.94)
+	style.border_color = Color(1, 1, 1, 0.2)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(16)
+	style.shadow_color = Color(0, 0, 0, 0.5)
+	style.shadow_size = 24
+	style.shadow_offset = Vector2(0, 8)
+	return style
+
+
+## 确认框按钮：lit=true 是「退出」（淡黄点亮，同槽位点亮语言），false 是「取消」（玻璃底）。
+func _dialog_button_style(lit: bool, hover: bool = false) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	if lit:
+		style.bg_color = Color(0.984, 0.953, 0.608, 0.16) if not hover else Color(0.984, 0.953, 0.608, 0.28)
+		style.border_color = COLOR_PALE
+		style.set_border_width_all(2)
+		style.shadow_color = Color(0.984, 0.953, 0.608, 0.42)
+		style.shadow_size = 10
+	else:
+		style.bg_color = GLASS if not hover else GLASS_STRONG
+		style.border_color = LINE_SOFT if not hover else LINE
+		style.set_border_width_all(1)
+	style.set_corner_radius_all(17)
+	style.shadow_color = Color(0, 0, 0, 0.26)
+	style.shadow_size = 12
+	style.shadow_offset = Vector2(0, 4)
+	style.content_margin_left = 26
+	style.content_margin_right = 26
+	style.content_margin_top = 9
+	style.content_margin_bottom = 9
+	return style
+
+
+## 确认框整体主题：标题栏淡黄（Window 主题项）+ 面板玻璃 + 中文 Label/Button 字体。
+func _dialog_theme() -> Theme:
+	var theme := Theme.new()
+	var font := _dialog_ui_font()
+	# 标题栏（嵌入窗口会按这些主题项绘制）
+	theme.set_color("title_color", "Window", COLOR_PALE)
+	theme.set_color("title_outline_modulate", "Window", Color(0, 0, 0, 0.6))
+	theme.set_constant("title_outline_size", "Window", 2)
+	theme.set_font("title_font", "Window", font)
+	theme.set_font_size("title_font_size", "Window", 14)
+	theme.set_constant("title_height", "Window", 38)
+	theme.set_stylebox("embedded_border", "Window", _dialog_glass_style())
+	# 面板与正文
+	theme.set_stylebox("panel", "AcceptDialog", _dialog_glass_style())
+	theme.set_font("font", "Label", font)
+	theme.set_font_size("font_size", "Label", 14)
+	theme.set_color("font_color", "Label", Color(0.933, 0.965, 0.886, 0.95))
+	# 按钮基础（个别按钮再单独 override 点亮 / 玻璃）
+	theme.set_font("font", "Button", font)
+	theme.set_font_size("font_size", "Button", 13)
+	return theme
+
+
 ## 「退出」槽点击：弹确认框，确认后真正退出游戏（/ 返回系统）。
 func _confirm_exit() -> void:
 	var dialog := ConfirmationDialog.new()
@@ -328,8 +398,30 @@ func _confirm_exit() -> void:
 	dialog.dialog_text = "确定要退出游戏吗？\n未保存的进度将丢失。"
 	dialog.ok_button_text = "退出"
 	dialog.cancel_button_text = "取消"
-	dialog.min_size = Vector2i(420, 180)
+	dialog.min_size = Vector2i(440, 200)
+	dialog.theme = _dialog_theme()
 	add_child(dialog)
+	# 退出 = 淡黄点亮（同槽位点亮），取消 = 玻璃底；hover 各自加深。
+	var ok_btn: Button = dialog.get_ok_button()
+	var cancel_btn: Button = dialog.get_cancel_button()
+	if ok_btn != null:
+		ok_btn.add_theme_stylebox_override("normal", _dialog_button_style(true))
+		ok_btn.add_theme_stylebox_override("hover", _dialog_button_style(true, true))
+		ok_btn.add_theme_stylebox_override("pressed", _dialog_button_style(true))
+		ok_btn.add_theme_stylebox_override("focus", _dialog_button_style(true))
+		ok_btn.add_theme_color_override("font_color", COLOR_PALE)
+		ok_btn.add_theme_color_override("font_hover_color", COLOR_PALE)
+		ok_btn.add_theme_color_override("font_pressed_color", COLOR_PALE)
+		ok_btn.add_theme_color_override("font_focus_color", COLOR_PALE)
+	if cancel_btn != null:
+		cancel_btn.add_theme_stylebox_override("normal", _dialog_button_style(false))
+		cancel_btn.add_theme_stylebox_override("hover", _dialog_button_style(false, true))
+		cancel_btn.add_theme_stylebox_override("pressed", _dialog_button_style(false))
+		cancel_btn.add_theme_stylebox_override("focus", _dialog_button_style(false))
+		cancel_btn.add_theme_color_override("font_color", Color(0.933, 0.965, 0.886, 0.88))
+		cancel_btn.add_theme_color_override("font_hover_color", Color(0.933, 0.965, 0.886, 1.0))
+		cancel_btn.add_theme_color_override("font_pressed_color", Color(0.933, 0.965, 0.886, 0.88))
+		cancel_btn.add_theme_color_override("font_focus_color", Color(0.933, 0.965, 0.886, 1.0))
 	var result := {"done": false, "ok": false}
 	dialog.confirmed.connect(func():
 		result["done"] = true
