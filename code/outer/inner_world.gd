@@ -40,8 +40,8 @@ func _ready() -> void:
 	_build_far_mountains()
 
 
-## 把 world_map 作为子节点挂在 InnerWorld 原点（与出生点模型原点重合）。加载成功则撤掉
-## 占位的 400m 平面与其盒碰撞，避免与真地形重叠穿模；失败则回收空壳、保留占位地板。
+## 把 world_map 作为子节点挂在 InnerWorld 原点。加载成功则撤掉占位的平面与其盒碰撞，
+## 避免与真地形重叠穿模；失败则回收空壳、保留占位地板（门票兜底，视觉上仍是灰平面）。
 func _setup_world_map() -> void:
 	var map = WorldMapScript.new()
 	map.name = "WorldMap"

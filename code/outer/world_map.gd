@@ -1,337 +1,402 @@
 extends Node3D
-## 门内世界的地图 + 出生点加载器（运行时构建，不进 .tscn、也不依赖 obj 已被拖进场景）。
+## 门内世界地形：**分块流式加载**（v2）。
 ##
-## 职责：
-##   * 加载 res://assets/models/map_v1.obj（200m x 200m 山地）与 map_v1_spawn.obj（出生点平台）；
-##   * 地图用 HeightMapShape3D 做「可行走」碰撞（1m 采样栅格，秒建、内存小）；
-##   * 出生点平台用一个小 BoxShape3D 碰撞；
-##   * 两个模型都挂在本节点（MapRoot）下，共用同一个 world_scale —— 满足「原点叠合、放大需同倍数」约束。
+## 为什么重写
+## ----------
+## 旧版一次性把 91MB / 100 万顶点的整块 mesh 塞进场景：进场慢、显存吃满，
+## 同屏 100 万面在核显上只有 50fps，而玩家实际只能看到 5km。
+## 现在改成：离线把地形切成 256 个 64×64 格的小块（见 `_tools/prepare_terrain.py`，
+## 预处理产物仅 3.9MB），运行时只加载玩家 **5km** 范围内的块，进出边界时增删。
 ##
-## 坐标约定：本节点的局部坐标 = obj 顶点坐标（模型已确认 Y-up：200(X) x 98.5(Y高) x 200(Z)，
-## 底面 y=0）。视觉网格与碰撞都直接建在这套局部坐标上，天然对齐。
+## 尺度（重要，改之前先读）
+## ------------------------
+## 原始 OBJ 是「1000×1000 格点、每格 0.2002 单位」的规整网格，代表 **30m/格** 的真实地形，
+## 也就是约 **30km × 30km**。因此：
+##   * 水平：1 OBJ 单位 = 149.9 m  → 地图边长 ≈ 30km
+##   * 垂直：1 OBJ 单位 = 30.5 m   → 最高峰 ≈ 3000m
+## 垂直**故意不是**等比（等比会让峰高 14763m，且 1000 格只有 99 格高差，
+## 垂直压缩是地形可视化的行业惯例）。两个系数都在 `map_meta.json` 里，可运行时覆盖。
 ##
-## 导入产物兼容：本项目的 .obj 导入模式产出的直接是 Mesh（见 map_v1.obj.import type="Mesh"）；
-## 兼容 PackedScene 产物时取全部 MeshInstance3D（导入器按材质/平滑组可能拆成多个，只取
-## 第一个会漏掉整块地图）。拿不到就整体跳过（未导入前也不报错）。
+## 坐标约定
+## --------
+## 本节点自身缩放恒为 1（不再用旧版的 `world_scale=2` 硬撑）；
+## 换算一律走 `_cell_world_size()` / `vertical_scale`。
+## 碰撞用 HeightMapShape3D，**map_data 必须是 z-major**（`idx = j*w + i`）——
+## 旧版按 x-major 打包，在这张方图上等价于把碰撞沿对角线转置（已修）。
+##
+## 层级（每个 chunk 两个节点）
+## --------------------------
+##   Chunk_<cx>_<cz>      MeshInstance3D  视觉，局部坐标 = 格索引 × 1 单位，靠 scale 拉到真实米
+##   ChunkBody_<cx>_<cz>  StaticBody3D    碰撞，同上
+## 两者用**同一套** scale 与 position，所以视觉和碰撞天然对齐。
 
-## 地图 / 出生点模型路径（英文目录，避免 res:// 含非 ASCII）。
-const MAP_PATH := "res://assets/models/map_v1.obj"
-const SPAWN_PATH := "res://assets/models/map_v1_spawn.obj"
+const TERRAIN_DIR := "res://assets/terrain"
+const META_PATH := "res://assets/terrain/map_meta.json"
 
-## 地图与出生点共用的整体缩放。1 单位 = 1 米时 200m x 200m；按需求整体放大一倍
-## （高度图碰撞建在局部坐标上随节点一起缩放，改这个值视觉/碰撞不会错位）。
-@export var world_scale: float = 2.0
-## 高度图采样间距（米）。Godot 的 HeightMapShape3D 采样间距固定 1m，此处与之绑死；
-## 若想改粗细只改 map 分辨率（max_grid_side），不要改这个值，否则碰撞会与视觉错位。
-const SAMPLE_SPACING := 1.0
-## 栅格单边最大格数（防御性上限，避免异常大的包围盒把内存吃爆）。
-## 200m 地图需要 401 格，旧值 400 会静默截断最后一列并错位其余顶点。
-@export var max_grid_side: int = 512
+## 加载半径（米）。玩家周围这个范围内的 chunk 才会加载。
+@export var load_radius_m: float = 5000.0
+## 卸载半径（米）。比加载半径大一些，避免在边界来回抖动时反复加载卸载。
+@export var unload_radius_m: float = 6500.0
 
-## 地图是否加载成功（inner_world / 各场景据此决定是否移除占位地板、把出生点抬到地面）。
+## 水平 / 垂直缩放（米每 OBJ 单位）。默认值会被 map_meta.json 覆盖。
+@export var horizontal_scale: float = 149.9
+@export var vertical_scale: float = 30.5
+
+## chunk 地表材质颜色（没有贴图时的中性材质）。受光才能显出山体起伏。
+@export var ground_color: Color = Color(0.46, 0.47, 0.44)
+
+## 是否每帧跟随玩家刷新加载范围。
+@export var follow_player: bool = true
+
+## 元信息加载成功（地图可用）。
 var loaded: bool = false
 
-## 高度图缓存（供 height_at 查询）。
-var _heights: PackedFloat32Array = PackedFloat32Array()
-var _grid_w: int = 0
-var _grid_d: int = 0
-var _min_x: float = 0.0
-var _min_z: float = 0.0
+var _meta: Dictionary = {}
+var _chunk_cells: int = 64
+var _chunks_x: int = 0
+var _chunks_z: int = 0
+var _verts_x: int = 0
+var _verts_z: int = 0
+var _cell_obj: float = 0.2002
+
+## 已加载的 chunk：key "cx,cz" -> {visual, body, data, w, d}
+var _active: Dictionary = {}
+## 上次刷新的玩家位置（用于节流）
+var _last_center: Vector3 = Vector3(INF, INF, INF)
+var _material: StandardMaterial3D
+## 跟随的目标（玩家节点）
+var _target: Node3D = null
 
 
 func _ready() -> void:
-	scale = Vector3(world_scale, world_scale, world_scale)
-	loaded = _load_map()
-	if loaded:
-		load_spawn_platform()
+	loaded = _load_meta()
+	if not loaded:
+		return
+	_material = _make_material()
 
 
-## 返回地图网格在 MapRoot 局部空间的高度（米）；未加载返回 0。
-## 越界用最近边缘格；无任何三角形覆盖的孔洞格返回 NaN（人会从这里掉下去，
-## 由 FALL_LIMIT 掉落保护接住送回出生点 —— 比伪造一块贴地的隐形地板更真实）。
-func height_at(local_x: float, local_z: float) -> float:
-	if not loaded or _grid_w <= 0 or _grid_d <= 0:
-		return 0.0
-	var i := clampi(int(round((local_x - _min_x) / SAMPLE_SPACING)), 0, _grid_w - 1)
-	var j := clampi(int(round((local_z - _min_z) / SAMPLE_SPACING)), 0, _grid_d - 1)
-	return _heights[_cell_index(i, j)]
+func _process(_delta: float) -> void:
+	if not loaded or not follow_player or _target == null:
+		return
+	update_streaming(_target.global_position)
 
 
-## 栅格单元 (i = X 方向, j = Z 方向) 在一维数组里的下标。
-##
-## **必须用 z-major（行优先）**：Godot 的 `HeightMapShape3D.map_data` 是
-## 「第 j 行、第 i 列」的排布，即 `idx = j * map_width + i`。
-## 早期这里写成 `i * _grid_d + j`（x-major），在这张 401×401 的方图上等价于
-## 把碰撞地形**沿对角线转置**——视觉上是山坡，踩上去是镜像出来的另一片高度，
-## 于是出现「人浮空 / 陷进地里 / 走不上斜坡」。已实测确认（见 commit 说明）。
-func _cell_index(i: int, j: int) -> int:
-	return j * _grid_w + i
+## 设置跟随目标（世界场景在 _ready 里调用）。
+func set_target(node: Node3D) -> void:
+	_target = node
 
 
-## 给定世界坐标，返回其正下方的地面高度（世界 Y）。给摆放出生点 / 复位用。
-## 孔洞格（NaN）原样传出去，调用方用 is_finite 判断后回落。
-func ground_y_at_global(global_pos: Vector3) -> float:
-	var local := to_local(global_pos)
-	var h := height_at(local.x, local.z)
-	if is_nan(h):
-		return h
-	# 把局部高度换算回世界 Y（含 MapRoot 的 scale / 位移）。
-	return to_global(Vector3(local.x, h, local.z)).y
+## 按玩家位置刷新加载范围。内部有距离节流，可以每帧调用。
+func update_streaming(player_pos: Vector3, force: bool = false) -> void:
+	if not loaded:
+		return
+	var span := float(_chunk_cells) * _cell_world_size()
+	if not force and _last_center.x != INF:
+		var moved := Vector2(player_pos.x - _last_center.x, player_pos.z - _last_center.z).length()
+		# 移动不足 1/4 个块就不重算
+		if moved < span * 0.25:
+			return
+	_last_center = player_pos
+	_refresh_chunks(player_pos)
 
 
-## 加载地图：建视觉网格 + 高度图碰撞；成功返回 true。
-func _load_map() -> bool:
-	var mesh := _extract_mesh(MAP_PATH)
-	if mesh == null:
-		push_warning("门内地图未就绪（%s 尚未导入），已跳过。" % MAP_PATH)
+# ---------------------------------------------------------------- 元信息
+
+func _load_meta() -> bool:
+	if not ResourceLoader.exists(META_PATH):
+		push_warning("地形元信息不存在（%s）。先跑 `python _tools/prepare_terrain.py`。" % META_PATH)
 		return false
-
-	# 视觉：直接用一个 MeshInstance3D 承载网格（identity 变换，坐标即顶点坐标）。
-	var visual := MeshInstance3D.new()
-	visual.name = "MapVisual"
-	visual.mesh = mesh
-	add_child(visual)
-	_ensure_material(mesh, visual)
-
-	# 碰撞：扫描顶点建高度图栅格。
-	if not _build_height_collision(mesh):
+	var f := FileAccess.open(META_PATH, FileAccess.READ)
+	if f == null:
+		push_warning("打不开地形元信息：%s" % META_PATH)
 		return false
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if typeof(parsed) != TYPE_DICTIONARY:
+		push_warning("地形元信息不是合法 JSON")
+		return false
+	_meta = parsed
+	_chunk_cells = int(_meta.get("chunk_cells", 64))
+	_chunks_x = int(_meta.get("chunks_x", 1))
+	_chunks_z = int(_meta.get("chunks_z", 1))
+	_verts_x = int(_meta.get("vertices_x", 0))
+	_verts_z = int(_meta.get("vertices_z", 0))
+	_cell_obj = float(_meta.get("cell_size_obj", 0.2002))
+	horizontal_scale = float(_meta.get("horizontal_scale", horizontal_scale))
+	vertical_scale = float(_meta.get("vertical_scale", vertical_scale))
+	var map_km := float(_meta.get("cells_x", 0)) * _cell_obj * horizontal_scale / 1000.0
+	print("[terrain] %d x %d 格点 · 每格 %.1f m · 地图 %.2f km · 峰高 %.0f m · %d 个 chunk" % [
+		_verts_x, _verts_z, _cell_world_size(), map_km,
+		float(_meta.get("max_y", 0.0)) * vertical_scale, _chunks_x * _chunks_z,
+	])
 	return true
 
 
-## obj 没带材质（MTL 空文件 / 无 usemtl）时给一个中性材质兜底，
-## 避免出现无材质表面在不同渲染后端下表现不一致（部分区域发黑或不显示）。
-## 只补没有材质的表面，已经带材质的不动。
-##
-## 用**受光**材质而不是 unshaded：地形网格修好绕序后法线是朝上的，
-## 受光才能把山脊/沟谷的起伏显示出来；unshaded 会让整块地形变成一片死灰的平面。
-func _ensure_material(mesh: Mesh, visual: MeshInstance3D) -> void:
-	var any_material := false
-	for s in mesh.get_surface_count():
-		if mesh.surface_get_material(s) != null:
-			any_material = true
-			break
-	if any_material:
+## 一格在世界上的宽度（米）。
+func _cell_world_size() -> float:
+	return _cell_obj * horizontal_scale
+
+
+# ---------------------------------------------------------------- 加载 / 卸载
+
+func _refresh_chunks(center: Vector3) -> void:
+	var span := float(_chunk_cells) * _cell_world_size()
+	var r_load := int(ceil(load_radius_m / span)) + 1
+	var r_unload := int(ceil(unload_radius_m / span)) + 1
+	var cx0 := int(floor((center.x - _origin().x) / span))
+	var cz0 := int(floor((center.z - _origin().z) / span))
+
+	# 1) 先卸载超出范围的
+	for key in _active.keys():
+		var parts: PackedStringArray = str(key).split(",")
+		if abs(int(parts[0]) - cx0) > r_unload or abs(int(parts[1]) - cz0) > r_unload:
+			_free_chunk(str(key))
+
+	# 2) 再加载范围内、且块中心确实在加载半径内的（圆形裁剪，不是方形）
+	for dz in range(-r_load, r_load + 1):
+		for dx in range(-r_load, r_load + 1):
+			var cx := cx0 + dx
+			var cz := cz0 + dz
+			if cx < 0 or cz < 0 or cx >= _chunks_x or cz >= _chunks_z:
+				continue
+			var key := "%d,%d" % [cx, cz]
+			if _active.has(key):
+				continue
+			var cc := _chunk_world_center(cx, cz)
+			if Vector2(cc.x - center.x, cc.z - center.z).length() > load_radius_m + span * 0.5:
+				continue
+			_load_chunk(cx, cz)
+
+
+func _load_chunk(cx: int, cz: int) -> void:
+	var path := "%s/chunk_%02d_%02d.bin" % [TERRAIN_DIR, cx, cz]
+	if not FileAccess.file_exists(path):
 		return
+	var data := _read_chunk(path)
+	if data.is_empty():
+		return
+
+	# 本块的格数（边缘块可能不足 chunk_cells）
+	var w := mini(_chunk_cells, _verts_x - 1 - cx * _chunk_cells) + 1
+	var d := mini(_chunk_cells, _verts_z - 1 - cz * _chunk_cells) + 1
+	if w < 2 or d < 2:
+		return
+
+	var at := _chunk_world_origin(cx, cz)
+
+	# --- 视觉 ---
+	# 所有几何都直接建成**真实米**，节点缩放恒为 1（见下方碰撞注释的原因）。
+	var visual := MeshInstance3D.new()
+	visual.name = "Chunk_%d_%d" % [cx, cz]
+	visual.mesh = _build_mesh(data, w, d)
+	visual.material_override = _material
+	visual.position = at
+	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(visual)
+
+	# --- 碰撞 ---
+	# **不能依赖节点缩放**：实测 Jolt 下 ConcavePolygonShape3D 挂在被非等比缩放的
+	# StaticBody3D 上时，射线完全打不中（AABB 正确但 intersect_ray 返回空），
+	# 玩家会悬空、on_floor 恒为 false。
+	# 因此几何一律按**真实米**烘出来，body.scale 恒为 1 —— 视觉和碰撞用同一份坐标，
+	# 天然重合，也不依赖任何缩放语义。
+	var shape := ConcavePolygonShape3D.new()
+	# 单层地形壳：开双面，避免绕序/法线细微偏差导致某些面完全不可碰撞（Jolt 默认单面）
+	shape.backface_collision = true
+	shape.set_faces(_build_collision_faces(data, w, d))
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	var body := StaticBody3D.new()
+	body.name = "ChunkBody_%d_%d" % [cx, cz]
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.add_child(cs)
+	body.position = at
+	add_child(body)
+
+	_active["%d,%d" % [cx, cz]] = {
+		"visual": visual, "body": body, "data": data, "w": w, "d": d,
+	}
+
+
+func _free_chunk(key: String) -> void:
+	if not _active.has(key):
+		return
+	var entry: Dictionary = _active[key]
+	for n in ["visual", "body"]:
+		var node: Node = entry.get(n, null)
+		if node != null and is_instance_valid(node):
+			node.queue_free()
+	_active.erase(key)
+
+
+func _read_chunk(path: String) -> PackedFloat32Array:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return PackedFloat32Array()
+	var bytes := f.get_buffer(f.get_length())
+	f.close()
+	if bytes.size() < 4:
+		return PackedFloat32Array()
+	# little-endian float32 → PackedFloat32Array 的官方转换
+	return bytes.to_float32_array()
+
+
+## 建网格：顶点直接是**真实米**坐标（x/z 乘 cell_world_size，y 乘 vertical_scale），
+## 节点缩放恒为 1。法线用中心差分算（平滑，避免硬折面）。
+func _build_mesh(data: PackedFloat32Array, w: int, d: int) -> ArrayMesh:
+	var cell := _cell_world_size()
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	verts.resize(w * d)
+	normals.resize(w * d)
+	for j in d:
+		for i in w:
+			var k := j * w + i
+			verts[k] = Vector3(float(i) * cell, data[k] * vertical_scale, float(j) * cell)
+	# 中心差分法线。注意梯度要按真实米折算：水平步长是 cell，
+	# 垂直已经乘过 vertical_scale，所以斜率项要除以 cell 才是真正的坡度。
+	for j in d:
+		for i in w:
+			var k := j * w + i
+			var hl: float = data[k - 1] if i > 0 else data[k]
+			var hr: float = data[k + 1] if i < w - 1 else data[k]
+			var hu: float = data[k - w] if j > 0 else data[k]
+			var hd: float = data[k + w] if j < d - 1 else data[k]
+			var dx := (hl - hr) * vertical_scale
+			var dz := (hu - hd) * vertical_scale
+			var n := Vector3(dx, 2.0 * cell, dz)
+			normals[k] = n.normalized()
+
+	var indices := PackedInt32Array()
+	indices.resize((w - 1) * (d - 1) * 6)
+	var p := 0
+	for j in d - 1:
+		for i in w - 1:
+			var a := j * w + i
+			var b := j * w + i + 1
+			var c := (j + 1) * w + i
+			var e := (j + 1) * w + i + 1
+			# 绕序保证面法线朝 +Y（与修复后的 OBJ 朝向一致）
+			indices[p] = a
+			indices[p + 1] = c
+			indices[p + 2] = b
+			indices[p + 3] = b
+			indices[p + 4] = c
+			indices[p + 5] = e
+			p += 6
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+## 建碰撞三角面（ConcavePolygonShape3D 要的是三角形顶点序列：每 3 个 Vector3 一个三角）。
+## 与视觉网格共用同一套「格索引空间」坐标，所以只要 body 的 position/scale 与 visual 一致，
+## 碰撞和视觉就天然重合。
+##
+## 注意：**必须用 resize + 按下标写**，不能用 append —— 半百万级顶点时 append 会反复扩容。
+## 但 resize 之后如果只写了一部分，剩下的默认 Vector3.ZERO 会形成一堆退化三角贴在原点，
+## 反而污染碰撞。所以这里严格按 (w-1)*(d-1)*6 分配，循环也严格写满。
+func _build_collision_faces(data: PackedFloat32Array, w: int, d: int) -> PackedVector3Array:
+	var quad_count := (w - 1) * (d - 1)
+	var faces := PackedVector3Array()
+	if quad_count <= 0:
+		return faces
+	faces.resize(quad_count * 6)
+	var cell := _cell_world_size()
+	var p := 0
+	for j in d - 1:
+		for i in w - 1:
+			var a := j * w + i
+			var b := j * w + i + 1
+			var c := (j + 1) * w + i
+			var e := (j + 1) * w + i + 1
+			var x0 := float(i) * cell
+			var x1 := float(i + 1) * cell
+			var z0 := float(j) * cell
+			var z1 := float(j + 1) * cell
+			var va := Vector3(x0, data[a] * vertical_scale, z0)
+			var vb := Vector3(x1, data[b] * vertical_scale, z0)
+			var vc := Vector3(x0, data[c] * vertical_scale, z1)
+			var ve := Vector3(x1, data[e] * vertical_scale, z1)
+			# 与视觉网格相同的绕序（面法线朝 +Y）
+			faces[p] = va
+			faces[p + 1] = vc
+			faces[p + 2] = vb
+			faces[p + 3] = vb
+			faces[p + 4] = vc
+			faces[p + 5] = ve
+			p += 6
+	return faces
+
+
+func _make_material() -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.46, 0.47, 0.44)
+	mat.albedo_color = ground_color
 	mat.roughness = 1.0
 	mat.metallic = 0.0
-	# 地形是单层壳：万一面片仍有漏反面，双面渲染保证不出现“看穿”的空白。
+	# 单层壳地形：双面渲染兜底，万一面片漏反面也不至于“看穿”
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	# material_override 对全部表面生效，也不用担心表面数量。
-	visual.material_override = mat
+	return mat
 
 
-## 从 mesh 顶点建 HeightMapShape3D 并挂 StaticBody3D。成功返回 true。
-## 扫全部表面：导入器按材质 / 平滑组拆分时只读 0 号表面会丢一大块碰撞。
-func _build_height_collision(mesh: Mesh) -> bool:
-	var surface_count := mesh.get_surface_count()
-	if surface_count == 0:
-		return false
+# ---------------------------------------------------------------- 坐标换算
 
-	# 顶点数组只取一次缓存住：surface_get_arrays 对压缩网格是解压操作，
-	# 百万顶点的 mesh 重复取两遍会明显拖慢进场。
-	# 故意不写类型标注：取不到顶点的表面存 null（PackedVector3Array 装不了 null）。
-	var surfaces := []
-	for s in surface_count:
-		surfaces.append(_surface_vertices(mesh, s))
-
-	# 第一遍：跨表面求 X/Z 包围。
-	_min_x = INF
-	_min_z = INF
-	var max_x := -INF
-	var max_z := -INF
-	var total_verts := 0
-	for verts in surfaces:
-		if verts == null:
-			continue
-		total_verts += verts.size()
-		for v in verts:
-			if v.x < _min_x: _min_x = v.x
-			if v.x > max_x: max_x = v.x
-			if v.z < _min_z: _min_z = v.z
-			if v.z > max_z: max_z = v.z
-	if total_verts == 0 or not is_finite(_min_x) or not is_finite(max_x):
-		push_warning("地图表面数据缺少顶点数组，跳过碰撞。")
-		return false
-
-	# 诊断日志：源 obj 是 1,000,000 顶点 / 998,001 四边面，如果这里明显少一截，
-	# 说明导入产物本身不全（重导入 / 换 Blender 导出设置解决），而不是运行时代码的问题。
-	print("[world_map] 导入表面数=%d 顶点总数=%d XZ包围=(%.1f, %.1f)~(%.1f, %.1f)" % [
-		surface_count, total_verts, _min_x, _min_z, max_x, max_z])
-
-	_grid_w = clampi(int(round((max_x - _min_x) / SAMPLE_SPACING)) + 1, 1, max_grid_side)
-	_grid_d = clampi(int(round((max_z - _min_z) / SAMPLE_SPACING)) + 1, 1, max_grid_side)
-
-	# 初始化为 NaN（= 无覆盖孔洞，让人掉下去），命中处取最高 y（heightfield 单值，取顶）。
-	var cell_count := _grid_w * _grid_d
-	_heights = PackedFloat32Array()
-	_heights.resize(cell_count)
-	for k in cell_count:
-		_heights[k] = NAN
-	var hit := PackedByteArray()
-	hit.resize(cell_count)
-	for verts in surfaces:
-		if verts == null:
-			continue
-		for v in verts:
-			var i := int(round((v.x - _min_x) / SAMPLE_SPACING))
-			var j := int(round((v.z - _min_z) / SAMPLE_SPACING))
-			if i < 0 or i >= _grid_w or j < 0 or j >= _grid_d:
-				continue
-			var idx := _cell_index(i, j)
-			if hit[idx] == 0 or v.y > _heights[idx]:
-				_heights[idx] = v.y
-			hit[idx] = 1
-	_fill_gaps(hit)
-	# 扩散 8 轮仍未覆盖的格子保持「洞」：压成 -100（远低于 FALL_LIMIT=-40），
-	# 玩家踩上去会掉出去被掉落保护送回出生点，而不是被一块隐形地板托住。
-	for k in cell_count:
-		if hit[k] == 0:
-			_heights[k] = -100.0
-
-	var shape := HeightMapShape3D.new()
-	shape.map_width = _grid_w
-	shape.map_depth = _grid_d
-	shape.map_data = _heights
-
-	# HeightMapShape3D 的采样点以节点原点为中心、间距 1m：格 (i,j) 位于
-	#   x = node.x + (i - (W-1)/2) * spacing（实测确认，不是 W/2）。
-	# 要让它对齐到 min_x + i*spacing，就把节点放到 x = min_x + (W-1)/2*spacing（z 同理）。
-	# 早期写成 W/2 会整体偏半格（0.5m），陡坡边缘会踩空或穿模。
-	var body := StaticBody3D.new()
-	body.name = "MapBody"
-	body.collision_layer = 1
-	body.collision_mask = 0
-	var cs := CollisionShape3D.new()
-	cs.name = "MapCollision"
-	cs.shape = shape
-	cs.position = Vector3(
-		_min_x + float(_grid_w - 1) * 0.5 * SAMPLE_SPACING,
-		0.0,
-		_min_z + float(_grid_d - 1) * 0.5 * SAMPLE_SPACING,
+## 整张地图在世界里的左下角（让地图以原点附近为中心摆放）。
+func _origin() -> Vector3:
+	return Vector3(
+		float(_meta.get("min_x", 0.0)) * horizontal_scale, 0.0,
+		float(_meta.get("min_z", 0.0)) * horizontal_scale,
 	)
-	body.add_child(cs)
-	add_child(body)
-	return true
 
 
-## 取某表面的顶点数组；不支持 ArrayMesh 语义的网格（压缩格式等）返回 null。
-## 故意不写返回类型标注：GDScript 不允许在 PackedVector3Array 返回类型下 return null。
-func _surface_vertices(mesh: Mesh, surface: int):
-	var array_mesh := mesh as ArrayMesh
-	if array_mesh == null:
-		return null
-	var arrays: Array = array_mesh.surface_get_arrays(surface)
-	if arrays == null or arrays.size() <= Mesh.ARRAY_VERTEX:
-		return null
-	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	if verts.size() == 0:
-		return null
-	return verts
+func _chunk_world_origin(cx: int, cz: int) -> Vector3:
+	var span := float(_chunk_cells) * _cell_world_size()
+	return _origin() + Vector3(float(cx) * span, 0.0, float(cz) * span)
 
 
-## 把没被顶点命中的格子用邻域平均补上，避免地形内部小空洞把人物抛下去。
-## 补不到的（地形以外的空格）保持「洞」，见 _build_height_collision 末尾。
-func _fill_gaps(hit: PackedByteArray) -> void:
-	var has_gap := false
-	for k in hit.size():
-		if hit[k] == 0:
-			has_gap = true
-			break
-	if not has_gap:
-		return
-	# 有限次扩散填充（只从有邻居的格子向外蔓延，一次 8 轮足够盖住格网毛刺）。
-	# 邻居下标同样按 z-major：i±1 是 ±1，j±1 是 ±_grid_w。
-	for _pass in 8:
-		var changed := false
-		for j in _grid_d:
-			for i in _grid_w:
-				var idx := _cell_index(i, j)
-				if hit[idx] != 0:
-					continue
-				var sum := 0.0
-				var cnt := 0
-				if i > 0 and hit[idx - 1] != 0:
-					sum += _heights[idx - 1]
-					cnt += 1
-				if i < _grid_w - 1 and hit[idx + 1] != 0:
-					sum += _heights[idx + 1]
-					cnt += 1
-				if j > 0 and hit[idx - _grid_w] != 0:
-					sum += _heights[idx - _grid_w]
-					cnt += 1
-				if j < _grid_d - 1 and hit[idx + _grid_w] != 0:
-					sum += _heights[idx + _grid_w]
-					cnt += 1
-				if cnt > 0:
-					_heights[idx] = sum / float(cnt)
-					hit[idx] = 1
-					changed = true
-		if not changed:
-			break
+func _chunk_world_center(cx: int, cz: int) -> Vector3:
+	var span := float(_chunk_cells) * _cell_world_size()
+	return _origin() + Vector3((float(cx) + 0.5) * span, 0.0, (float(cz) + 0.5) * span)
 
 
-## 出生点平台：视觉 + 轻量 Box 碰撞（小模型，几十面，直接按包围盒挡一下即可）。
-func load_spawn_platform() -> void:
-	var mesh := _extract_mesh(SPAWN_PATH)
-	if mesh == null:
-		push_warning("出生点平台未就绪（%s 尚未导入），跳过。" % SPAWN_PATH)
-		return
-	var visual := MeshInstance3D.new()
-	visual.name = "SpawnVisual"
-	visual.mesh = mesh
-	add_child(visual)
-	_ensure_material(mesh, visual)
-
-	var aabb := mesh.get_aabb()
-	var body := StaticBody3D.new()
-	body.name = "SpawnBody"
-	body.collision_layer = 1
-	body.collision_mask = 0
-	var cs := CollisionShape3D.new()
-	cs.name = "SpawnCollision"
-	var box := BoxShape3D.new()
-	box.size = aabb.size
-	cs.shape = box
-	cs.position = aabb.position + aabb.size * 0.5
-	body.add_child(cs)
-	add_child(body)
+## 世界坐标处的地面高度（世界 Y）。没有已加载块覆盖时返回 0。
+func ground_y_at_global(global_pos: Vector3) -> float:
+	var span := float(_chunk_cells) * _cell_world_size()
+	var cx := int(floor((global_pos.x - _origin().x) / span))
+	var cz := int(floor((global_pos.z - _origin().z) / span))
+	var key := "%d,%d" % [cx, cz]
+	if not _active.has(key):
+		return 0.0
+	var entry: Dictionary = _active[key]
+	var data: PackedFloat32Array = entry["data"]
+	var w: int = entry["w"]
+	var d: int = entry["d"]
+	var local := global_pos - _chunk_world_origin(cx, cz)
+	var i := clampi(int(round(local.x / _cell_world_size())), 0, w - 1)
+	var j := clampi(int(round(local.z / _cell_world_size())), 0, d - 1)
+	return data[j * w + i] * vertical_scale
 
 
-## 从 .obj 路径取 Mesh：兼容「导入成 Mesh」（本项目 .import 的 type="Mesh"）与
-## 「导入成 PackedScene」两种产物。PackedScene 产物取全部 MeshInstance3D 合并 ——
-## 导入器可能按材质 / 平滑组拆成多个节点，只取第一个会漏掉地图。
-func _extract_mesh(path: String) -> Mesh:
-	var res: Resource = load(path)
-	if res == null:
-		return null
-	if res is Mesh:
-		return res as Mesh
-	if res is PackedScene:
-		var inst := (res as PackedScene).instantiate()
-		var meshes := []
-		_collect_meshes(inst, meshes)
-		inst.free()
-		if meshes.size() == 1:
-			return meshes[0]
-		if meshes.size() > 1:
-			var combined := ArrayMesh.new()
-			for m in meshes:
-				combined.append_surface_from_arrays(
-					m.get_primitive_type(), m.surface_get_arrays(0),
-					m.surface_get_material(0))
-			return combined
-	push_warning("%s 不是可识别的 Mesh 导入产物，已跳过。" % path)
-	return null
+## 已加载 chunk 数（调试 / 测试用）。
+func active_chunk_count() -> int:
+	return _active.size()
 
 
-## 递归收集节点树里所有带 mesh 的 MeshInstance3D。
-func _collect_meshes(node: Node, out: Array) -> void:
-	if node is MeshInstance3D:
-		var mi := node as MeshInstance3D
-		if mi.mesh != null:
-			out.append(mi.mesh)
-	for child in node.get_children():
-		_collect_meshes(child, out)
+## 本块高度场直读（给测试对表用）。
+func chunk_height_obj(cx: int, cz: int, i: int, j: int) -> float:
+	var key := "%d,%d" % [cx, cz]
+	if not _active.has(key):
+		return NAN
+	var entry: Dictionary = _active[key]
+	var data: PackedFloat32Array = entry["data"]
+	var w: int = entry["w"]
+	if i < 0 or j < 0 or i >= w or i >= int(entry["d"]):
+		return NAN
+	return data[j * w + i]

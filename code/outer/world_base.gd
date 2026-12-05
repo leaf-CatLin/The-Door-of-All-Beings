@@ -16,8 +16,11 @@ const TouchControlsScript := preload("res://code/outer/touch_controls.gd")
 
 ## 传送后的冷却时间（秒）：防止落地瞬间又被感应区触发一次。
 const TELEPORT_COOLDOWN := 1.2
-## 掉到这个高度以下就送回本界落点。
+## 没有地形时的绝对掉落线（门外大厅沿用；门内已改用地形相对判据，见 _process）。
 const FALL_LIMIT := -40.0
+## 比「当地地面」再低这么多米就算掉出去了（门内 30km 地形用这个判据）。
+## 给足容差：地形起伏大，站在悬崖边短暂腾空是正常的，不能一腾空就判掉落。
+const FALL_BELOW_GROUND := 250.0
 
 const HINT_TEXT := "WASD 移动   ·   Shift 疾行   ·   空格 跳跃   ·   左键 攻击   ·   Q 复活濒死者   ·   E 角色面板   ·   走近光柱进入门内世界（单向）   ·   Esc 释放鼠标   ·   R 复位   ·   F3 调试面板   ·   F4 碰撞箱   ·   H 关闭本说明"
 ## 触屏平台的提示文案（与键鼠不同源，没有 Esc / F3 / H 这些键盘操作）。
@@ -61,8 +64,21 @@ var _speed_accum: float = 0.0
 func _process(delta: float) -> void:
 	_cooldown = maxf(_cooldown - delta, 0.0)
 
-	if _player != null and _player.global_position.y < FALL_LIMIT and not bool(_player.spectating):
-		_respawn()
+	# 掉落保护：地形改成 30km 真实尺度后，绝对高度不再有意义（峰高 3000m、
+	# 谷底可能在海平面以下），所以判据改成「比**当地地面**低这么多」才算掉出去。
+	# 没有地形时（大厅 / 地图未加载）退回旧的绝对判据。
+	if _player != null and not bool(_player.spectating):
+		var limit := FALL_LIMIT
+		var wm = _world_map()
+		if wm != null and wm.has_method("ground_y_at_global"):
+			var ground := float(wm.call("ground_y_at_global", _player.global_position))
+			if is_finite(ground):
+				# 注意是**减**：低于地面 250m 才算掉出去。
+				# （早期误写成 ground + FALL_BELOW_GROUND，导致玩家在空中时
+				#   y 永远小于「地面+250」，每帧被判掉落、反复传送回出生点。）
+				limit = ground - FALL_BELOW_GROUND
+		if _player.global_position.y < limit:
+			_respawn()
 
 	# 调试面板的读数每 0.1 秒刷一次就够了，别每帧都拼字符串。
 	# 面板隐藏时干脆不算，省掉无意义的字符串拼接（帧率取的是 Engine 的统计值，代价极低）。
@@ -76,6 +92,15 @@ func _process(delta: float) -> void:
 			_hud.set_coords(_player.global_position)
 			_hud.set_facing(_player.get_yaw_degrees())
 		_refresh_life_hud()
+
+
+## 取本界的地形加载器（门内世界才有，门外大厅返回 null）。
+## 用属性名探测而不是类型标注：InnerWorld 的自定义成员在静态类型 Node3D 上不存。
+func _world_map():
+	var world := get_node_or_null("InnerWorld")
+	if world == null:
+		return null
+	return world.get("world_map")
 
 
 ## 把服务端权威的血量 / 灵力 / 等级 / 生死倒计时刷到 HUD。

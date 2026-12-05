@@ -17,11 +17,25 @@ func _ready() -> void:
 	_hud = $HUD
 	_spawn_point = $InnerWorld/Spawn
 
+	# v2 地形是分块流式加载的：先把加载器挂上、以玩家位置为中心铺好起始区块，
+	# 再按地面高度落位——顺序反了会拿不到地形高度、人直接掉进虚空。
+	_prime_streaming()
 	_place_at_spawn()
 	_setup_touch_controls()
 	_setup_mouse()
 	# 进门这一刻才启动联机同步：门内世界才联机。
 	_setup_net_sync()
+
+
+## 通知地形加载器跟随玩家，并按玩家位置立刻铺一次区块（不等第一帧）。
+func _prime_streaming() -> void:
+	var wm = _inner_world.get("world_map")
+	if wm == null:
+		return
+	if wm.has_method("set_target") and _player != null:
+		wm.call("set_target", _player)
+	if wm.has_method("update_streaming") and _player != null:
+		wm.call("update_streaming", _player.global_position, true)
 
 
 ## 把人放到出生点平台中心（InnerWorld 原点，两模型原点叠合处）。
